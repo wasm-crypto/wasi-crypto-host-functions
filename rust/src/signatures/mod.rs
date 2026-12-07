@@ -8,6 +8,7 @@ mod signature;
 
 use std::any::Any;
 use std::convert::TryFrom;
+use std::sync::{Arc, Mutex};
 
 pub use keypair::*;
 pub use publickey::*;
@@ -97,20 +98,51 @@ impl TryFrom<&str> for SignatureAlgorithm {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct SignatureOptionsInner {
+    context: Option<Vec<u8>>,
+}
+
 #[derive(Clone, Debug, Default)]
-pub struct SignatureOptions {}
+pub struct SignatureOptions {
+    inner: Arc<Mutex<SignatureOptionsInner>>,
+}
+
+impl SignatureOptions {
+    /// Refuses a context, even an empty one.
+    ///
+    /// Quietly ignoring it would make signatures valid in contexts they were never meant for.
+    pub(crate) fn ensure_no_context(&self) -> Result<(), CryptoError> {
+        ensure!(
+            self.inner.lock().unwrap().context.is_none(),
+            CryptoError::UnsupportedOption
+        );
+        Ok(())
+    }
+}
 
 impl OptionsLike for SignatureOptions {
     fn as_any(&self) -> &dyn Any {
         self
     }
 
-    fn set(&mut self, _name: &str, _value: &[u8]) -> Result<(), CryptoError> {
-        bail!(CryptoError::UnsupportedOption)
+    fn set(&mut self, name: &str, value: &[u8]) -> Result<(), CryptoError> {
+        let mut inner = self.inner.lock().unwrap();
+        let option = match name.to_lowercase().as_str() {
+            "context" => &mut inner.context,
+            _ => bail!(CryptoError::UnsupportedOption),
+        };
+        *option = Some(value.to_vec());
+        Ok(())
     }
 
-    fn set_u64(&mut self, _name: &str, _value: u64) -> Result<(), CryptoError> {
-        bail!(CryptoError::UnsupportedOption)
+    fn get(&self, name: &str) -> Result<Vec<u8>, CryptoError> {
+        let inner = self.inner.lock().unwrap();
+        let value = match name.to_lowercase().as_str() {
+            "context" => &inner.context,
+            _ => bail!(CryptoError::UnsupportedOption),
+        };
+        value.as_ref().cloned().ok_or(CryptoError::OptionNotSet)
     }
 }
 
@@ -302,4 +334,136 @@ fn test_signatures_rsa() {
     ctx.keypair_close(kp_handle).unwrap();
     ctx.publickey_close(pk_handle).unwrap();
     ctx.signature_close(signature_handle).unwrap();
+}
+
+#[test]
+fn test_signatures_options() {
+    use crate::{AlgorithmType, CryptoCtx};
+
+    let ctx = CryptoCtx::new();
+    let kp = ctx
+        .keypair_generate(AlgorithmType::Signatures, "Ed25519", None)
+        .unwrap();
+    let pk = ctx.keypair_publickey(kp).unwrap();
+    let options = ctx.options_open(AlgorithmType::Signatures).unwrap();
+
+    // Options without a context behave like no options at all.
+    let state = ctx.signature_state_open_with_options(kp, options).unwrap();
+    ctx.signature_state_update(state, b"test").unwrap();
+    let signature = ctx.signature_state_sign(state).unwrap();
+    for verification_state in [
+        ctx.signature_verification_state_open(pk).unwrap(),
+        ctx.signature_verification_state_open_with_options(pk, options)
+            .unwrap(),
+    ] {
+        ctx.signature_verification_state_update(verification_state, b"test")
+            .unwrap();
+        ctx.signature_verification_state_verify(verification_state, signature)
+            .unwrap();
+    }
+
+    assert!(matches!(
+        ctx.options_set(options, "no-such-option", b"value"),
+        Err(CryptoError::UnsupportedOption)
+    ));
+
+    // Ed25519 has no context, so one has to be refused, even when it is empty.
+    for context in [&b"a context"[..], b""] {
+        ctx.options_set(options, "context", context).unwrap();
+        let mut stored = [0u8; 16];
+        let stored_len = ctx.options_get(options, "context", &mut stored).unwrap();
+        assert_eq!(&stored[..stored_len], context);
+
+        assert!(matches!(
+            ctx.signature_state_open_with_options(kp, options),
+            Err(CryptoError::UnsupportedOption)
+        ));
+        assert!(matches!(
+            ctx.signature_verification_state_open_with_options(pk, options),
+            Err(CryptoError::UnsupportedOption)
+        ));
+        assert!(matches!(
+            ctx.keypair_generate(AlgorithmType::Signatures, "Ed25519", Some(options)),
+            Err(CryptoError::UnsupportedOption)
+        ));
+    }
+
+    let symmetric_options = ctx.options_open(AlgorithmType::Symmetric).unwrap();
+    assert!(matches!(
+        ctx.signature_state_open_with_options(kp, symmetric_options),
+        Err(CryptoError::InvalidHandle)
+    ));
+    assert!(matches!(
+        ctx.signature_verification_state_open_with_options(pk, symmetric_options),
+        Err(CryptoError::InvalidHandle)
+    ));
+}
+
+#[test]
+fn test_signatures_verification_errors() {
+    use crate::{AlgorithmType, CryptoCtx};
+
+    let ctx = CryptoCtx::new();
+    let sign = |alg: &str| {
+        let kp = ctx
+            .keypair_generate(AlgorithmType::Signatures, alg, None)
+            .unwrap();
+        let state = ctx.signature_state_open(kp).unwrap();
+        ctx.signature_state_update(state, b"test").unwrap();
+        (
+            ctx.keypair_publickey(kp).unwrap(),
+            ctx.signature_state_sign(state).unwrap(),
+        )
+    };
+    let verify = |pk, msg: &[u8], signature| {
+        let state = ctx.signature_verification_state_open(pk).unwrap();
+        ctx.signature_verification_state_update(state, msg).unwrap();
+        ctx.signature_verification_state_verify(state, signature)
+    };
+
+    // Each algorithm comes with one whose signatures have the same size, if there is one.
+    for (alg, lookalike_alg) in [
+        ("Ed25519", None),
+        ("ECDSA_P256_SHA256", Some("ECDSA_K256_SHA256")),
+        ("RSA_PSS_2048_SHA256", Some("RSA_PKCS1_2048_SHA256")),
+    ] {
+        let (pk, signature) = sign(alg);
+        verify(pk, b"test", signature).unwrap();
+        assert!(matches!(
+            verify(pk, b"another message", signature),
+            Err(CryptoError::VerificationFailed)
+        ));
+
+        // A signature that can't be valid for any message is not a mere verification failure.
+        assert!(matches!(
+            ctx.signature_import(alg, b"too short", SignatureEncoding::Raw),
+            Err(CryptoError::InvalidSignature)
+        ));
+        let other_alg = if alg == "Ed25519" {
+            "ECDSA_P256_SHA256"
+        } else {
+            "Ed25519"
+        };
+        let (_, other_signature) = sign(other_alg);
+        assert!(matches!(
+            verify(pk, b"test", other_signature),
+            Err(CryptoError::InvalidSignature)
+        ));
+
+        // The same goes for a good signature imported as another algorithm, even though its bytes would verify.
+        if let Some(lookalike_alg) = lookalike_alg {
+            let exported = ctx
+                .signature_export(signature, SignatureEncoding::Raw)
+                .unwrap();
+            let mut raw = vec![0u8; ctx.array_output_len(exported).unwrap()];
+            ctx.array_output_pull(exported, &mut raw).unwrap();
+            let relabeled = ctx
+                .signature_import(lookalike_alg, &raw, SignatureEncoding::Raw)
+                .unwrap();
+            assert!(matches!(
+                verify(pk, b"test", relabeled),
+                Err(CryptoError::InvalidSignature)
+            ));
+        }
+    }
 }

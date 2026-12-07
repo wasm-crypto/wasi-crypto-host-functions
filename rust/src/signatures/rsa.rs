@@ -191,22 +191,27 @@ impl RsaSignatureKeyPair {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RsaSignature {
+    pub alg: SignatureAlgorithm,
     pub raw: Vec<u8>,
 }
 
 impl RsaSignature {
-    pub fn new(raw: Vec<u8>) -> Self {
-        RsaSignature { raw }
+    pub fn new(alg: SignatureAlgorithm, raw: Vec<u8>) -> Self {
+        RsaSignature { alg, raw }
     }
 
     pub fn from_raw(alg: SignatureAlgorithm, raw: &[u8]) -> Result<Self, CryptoError> {
         let expected_len = (modulus_bits(alg)? / 8) as usize;
         ensure!(raw.len() == expected_len, CryptoError::InvalidSignature);
-        Ok(Self::new(raw.to_vec()))
+        Ok(Self::new(alg, raw.to_vec()))
     }
 }
 
 impl SignatureLike for RsaSignature {
+    fn alg(&self) -> SignatureAlgorithm {
+        self.alg
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -249,6 +254,7 @@ fn padding_scheme(alg: SignatureAlgorithm) -> (rsa::Padding, boring::hash::Messa
 }
 
 pub struct RsaSignatureState<'z> {
+    alg: SignatureAlgorithm,
     ctx: Pin<Box<pkey::PKey<pkey::Private>>>,
     signer: boring::sign::Signer<'z>,
 }
@@ -262,7 +268,11 @@ impl RsaSignatureState<'_> {
         signer
             .set_rsa_padding(padding_alg)
             .expect("Unexpected padding");
-        RsaSignatureState { ctx, signer }
+        RsaSignatureState {
+            alg: kp.alg,
+            ctx,
+            signer,
+        }
     }
 }
 
@@ -279,12 +289,13 @@ impl SignatureStateLike for RsaSignatureState<'_> {
             .signer
             .sign_to_vec()
             .map_err(|_| CryptoError::InternalError)?;
-        let signature = RsaSignature::new(signature);
+        let signature = RsaSignature::new(self.alg, signature);
         Ok(Signature::new(Box::new(signature)))
     }
 }
 
 pub struct RsaSignatureVerificationState<'z> {
+    alg: SignatureAlgorithm,
     ctx: Pin<Box<pkey::PKey<pkey::Public>>>,
     verifier: boring::sign::Verifier<'z>,
 }
@@ -299,11 +310,19 @@ impl RsaSignatureVerificationState<'_> {
             .set_rsa_padding(padding_alg)
             .expect("Unexpected padding");
 
-        RsaSignatureVerificationState { ctx, verifier }
+        RsaSignatureVerificationState {
+            alg: pk.alg,
+            ctx,
+            verifier,
+        }
     }
 }
 
 impl SignatureVerificationStateLike for RsaSignatureVerificationState<'_> {
+    fn alg(&self) -> SignatureAlgorithm {
+        self.alg
+    }
+
     fn update(&mut self, input: &[u8]) -> Result<(), CryptoError> {
         self.verifier
             .update(input)
@@ -317,13 +336,11 @@ impl SignatureVerificationStateLike for RsaSignatureVerificationState<'_> {
             .as_any()
             .downcast_ref::<RsaSignature>()
             .ok_or(CryptoError::InvalidSignature)?;
-        if !self
+        let verified = self
             .verifier
             .verify(signature.as_ref())
-            .map_err(|_| CryptoError::InvalidSignature)?
-        {
-            return Err(CryptoError::InvalidSignature);
-        }
+            .map_err(|_| CryptoError::VerificationFailed)?;
+        ensure!(verified, CryptoError::VerificationFailed);
         Ok(())
     }
 }

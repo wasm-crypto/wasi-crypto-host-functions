@@ -217,12 +217,13 @@ pub struct EcdsaSignatureState {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EcdsaSignature {
+    pub alg: SignatureAlgorithm,
     pub raw: Vec<u8>,
 }
 
 impl EcdsaSignature {
-    pub fn new(raw: Vec<u8>) -> Self {
-        EcdsaSignature { raw }
+    pub fn new(alg: SignatureAlgorithm, raw: Vec<u8>) -> Self {
+        EcdsaSignature { alg, raw }
     }
 
     pub fn from_raw(alg: SignatureAlgorithm, raw: &[u8]) -> Result<Self, CryptoError> {
@@ -232,11 +233,15 @@ impl EcdsaSignature {
             _ => bail!(CryptoError::InvalidSignature),
         };
         ensure!(raw.len() == expected_len, CryptoError::InvalidSignature);
-        Ok(Self::new(raw.to_vec()))
+        Ok(Self::new(alg, raw.to_vec()))
     }
 }
 
 impl SignatureLike for EcdsaSignature {
+    fn alg(&self) -> SignatureAlgorithm {
+        self.alg
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -302,7 +307,7 @@ impl SignatureStateLike for EcdsaSignatureState {
                 encoded_signature.to_vec()
             }
         };
-        let signature = EcdsaSignature::new(encoded_signature);
+        let signature = EcdsaSignature::new(self.kp.alg, encoded_signature);
         Ok(Signature::new(Box::new(signature)))
     }
 }
@@ -327,6 +332,10 @@ impl EcdsaSignatureVerificationState {
 }
 
 impl SignatureVerificationStateLike for EcdsaSignatureVerificationState {
+    fn alg(&self) -> SignatureAlgorithm {
+        self.pk.alg
+    }
+
     fn update(&mut self, input: &[u8]) -> Result<(), CryptoError> {
         match &mut self.h {
             HashVariant::Sha256(x) => x.update(input),
@@ -345,7 +354,7 @@ impl SignatureVerificationStateLike for EcdsaSignatureVerificationState {
         match self.pk.ctx.as_ref() {
             EcdsaVerifyingKeyVariant::P256(x) => {
                 let ecdsa_signature = ecdsa_p256::Signature::try_from(signature.as_ref())
-                    .map_err(|_| CryptoError::VerificationFailed)?;
+                    .map_err(|_| CryptoError::InvalidSignature)?;
                 let digest = match &self.h {
                     HashVariant::Sha256(x) => x.clone(),
                     _ => {
@@ -356,7 +365,7 @@ impl SignatureVerificationStateLike for EcdsaSignatureVerificationState {
             }
             EcdsaVerifyingKeyVariant::K256(x) => {
                 let ecdsa_signature = ecdsa_k256::Signature::try_from(signature.as_ref())
-                    .map_err(|_| CryptoError::VerificationFailed)?;
+                    .map_err(|_| CryptoError::InvalidSignature)?;
                 let digest = match &self.h {
                     HashVariant::Sha256(x) => x.clone(),
                     _ => {
@@ -367,7 +376,7 @@ impl SignatureVerificationStateLike for EcdsaSignatureVerificationState {
             }
             EcdsaVerifyingKeyVariant::P384(x) => {
                 let ecdsa_signature = ecdsa_p384::Signature::try_from(signature.as_ref())
-                    .map_err(|_| CryptoError::VerificationFailed)?;
+                    .map_err(|_| CryptoError::InvalidSignature)?;
                 let digest = match &self.h {
                     HashVariant::Sha384(x) => x.clone(),
                     _ => {

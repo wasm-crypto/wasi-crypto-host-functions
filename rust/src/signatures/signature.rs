@@ -66,6 +66,7 @@ impl Signature {
 }
 
 pub trait SignatureLike: Sync + Send {
+    fn alg(&self) -> SignatureAlgorithm;
     fn as_any(&self) -> &dyn Any;
     fn as_ref(&self) -> &[u8];
 }
@@ -93,8 +94,16 @@ impl SignatureState {
         f(self.inner())
     }
 
-    fn open(handles: &HandleManagers, kp_handle: Handle) -> Result<Handle, CryptoError> {
+    fn open(
+        handles: &HandleManagers,
+        kp_handle: Handle,
+        options: Option<SignatureOptions>,
+    ) -> Result<Handle, CryptoError> {
         let kp = handles.keypair.get(kp_handle)?.into_signature_keypair()?;
+        // None of the supported algorithms has a context.
+        if let Some(options) = &options {
+            options.ensure_no_context()?;
+        }
         let signature_state = match kp {
             SignatureKeyPair::Ecdsa(kp) => {
                 SignatureState::new(Box::new(EcdsaSignatureState::new(kp)))
@@ -143,11 +152,19 @@ impl SignatureVerificationState {
         f(self.inner())
     }
 
-    fn open(handles: &HandleManagers, pk_handle: Handle) -> Result<Handle, CryptoError> {
+    fn open(
+        handles: &HandleManagers,
+        pk_handle: Handle,
+        options: Option<SignatureOptions>,
+    ) -> Result<Handle, CryptoError> {
         let pk = handles
             .publickey
             .get(pk_handle)?
             .into_signature_public_key()?;
+        // None of the supported algorithms has a context.
+        if let Some(options) = &options {
+            options.ensure_no_context()?;
+        }
         let signature_verification_state = match pk {
             SignaturePublicKey::Ecdsa(pk) => {
                 SignatureVerificationState::new(Box::new(EcdsaSignatureVerificationState::new(pk)))
@@ -167,6 +184,7 @@ impl SignatureVerificationState {
 }
 
 pub trait SignatureVerificationStateLike: Sync + Send {
+    fn alg(&self) -> SignatureAlgorithm;
     fn update(&mut self, input: &[u8]) -> Result<(), CryptoError>;
     fn verify(&self, signature: &Signature) -> Result<(), CryptoError>;
 }
@@ -203,7 +221,23 @@ impl CryptoCtx {
     }
 
     pub fn signature_state_open(&self, kp_handle: Handle) -> Result<Handle, CryptoError> {
-        SignatureState::open(&self.handles, kp_handle)
+        SignatureState::open(&self.handles, kp_handle, None)
+    }
+
+    /// Like `signature_state_open()`, with options such as a context string.
+    ///
+    /// The options are copied, so they can be changed or closed right after.
+    pub fn signature_state_open_with_options(
+        &self,
+        kp_handle: Handle,
+        options_handle: Handle,
+    ) -> Result<Handle, CryptoError> {
+        let options = self
+            .handles
+            .options
+            .get(options_handle)?
+            .into_signatures()?;
+        SignatureState::open(&self.handles, kp_handle, Some(options))
     }
 
     pub fn signature_state_update(
@@ -230,7 +264,21 @@ impl CryptoCtx {
         &self,
         pk_handle: Handle,
     ) -> Result<Handle, CryptoError> {
-        SignatureVerificationState::open(&self.handles, pk_handle)
+        SignatureVerificationState::open(&self.handles, pk_handle, None)
+    }
+
+    /// Like `signature_verification_state_open()`, with the options the signature was made with.
+    pub fn signature_verification_state_open_with_options(
+        &self,
+        pk_handle: Handle,
+        options_handle: Handle,
+    ) -> Result<Handle, CryptoError> {
+        let options = self
+            .handles
+            .options
+            .get(options_handle)?
+            .into_signatures()?;
+        SignatureVerificationState::open(&self.handles, pk_handle, Some(options))
     }
 
     pub fn signature_verification_state_update(
@@ -255,7 +303,14 @@ impl CryptoCtx {
             .signature_verification_state
             .get(verification_state_handle)?;
         let signature = self.handles.signature.get(signature_handle)?;
-        state.locked(|state| state.verify(&signature))
+        state.locked(|state| {
+            // A signature made for another algorithm is refused, even if its bytes would verify with this key.
+            ensure!(
+                signature.inner().alg() == state.alg(),
+                CryptoError::InvalidSignature
+            );
+            state.verify(&signature)
+        })
     }
 
     pub fn signature_verification_state_close(
