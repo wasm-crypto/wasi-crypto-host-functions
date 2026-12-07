@@ -74,13 +74,12 @@ impl EddsaSignatureKeyPair {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EddsaSignature {
-    pub alg: SignatureAlgorithm,
     pub raw: Vec<u8>,
 }
 
 impl EddsaSignature {
-    pub fn new(alg: SignatureAlgorithm, raw: Vec<u8>) -> Self {
-        EddsaSignature { alg, raw }
+    pub fn new(raw: Vec<u8>) -> Self {
+        EddsaSignature { raw }
     }
 
     pub fn from_raw(alg: SignatureAlgorithm, raw: &[u8]) -> Result<Self, CryptoError> {
@@ -89,15 +88,11 @@ impl EddsaSignature {
             _ => bail!(CryptoError::InvalidSignature),
         };
         ensure!(raw.len() == expected_len, CryptoError::InvalidSignature);
-        Ok(Self::new(alg, raw.to_vec()))
+        Ok(Self::new(raw.to_vec()))
     }
 }
 
 impl SignatureLike for EddsaSignature {
-    fn alg(&self) -> SignatureAlgorithm {
-        self.alg
-    }
-
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -127,8 +122,8 @@ impl SignatureStateLike for EddsaSignatureState {
 
     fn sign(&mut self) -> Result<Signature, CryptoError> {
         let signature_u8 = self.st.sign().to_vec();
-        let signature = EddsaSignature::new(self.kp.alg, signature_u8);
-        Ok(Signature::new(Box::new(signature)))
+        let signature = EddsaSignature::new(signature_u8);
+        Ok(Signature::new(self.kp.alg, Box::new(signature)))
     }
 }
 
@@ -145,10 +140,6 @@ impl EddsaSignatureVerificationState {
 }
 
 impl SignatureVerificationStateLike for EddsaSignatureVerificationState {
-    fn alg(&self) -> SignatureAlgorithm {
-        self.pk.alg
-    }
-
     fn update(&mut self, input: &[u8]) -> Result<(), CryptoError> {
         self.input.extend_from_slice(input);
         Ok(())

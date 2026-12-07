@@ -16,6 +16,7 @@ use crate::{CryptoCtx, HandleManagers};
 
 #[derive(Clone)]
 pub struct Signature {
+    alg: SignatureAlgorithm,
     inner: Arc<Mutex<Box<dyn SignatureLike>>>,
 }
 
@@ -32,8 +33,9 @@ impl PartialEq for Signature {
 impl Eq for Signature {}
 
 impl Signature {
-    pub fn new(signature_like: Box<dyn SignatureLike>) -> Self {
+    pub fn new(alg: SignatureAlgorithm, signature_like: Box<dyn SignatureLike>) -> Self {
         Signature {
+            alg,
             inner: Arc::new(Mutex::new(signature_like)),
         }
     }
@@ -41,13 +43,13 @@ impl Signature {
     fn from_raw(alg: SignatureAlgorithm, encoded: &[u8]) -> Result<Self, CryptoError> {
         let signature = match alg.family() {
             SignatureAlgorithmFamily::ECDSA => {
-                Signature::new(Box::new(EcdsaSignature::from_raw(alg, encoded)?))
+                Signature::new(alg, Box::new(EcdsaSignature::from_raw(alg, encoded)?))
             }
             SignatureAlgorithmFamily::EdDSA => {
-                Signature::new(Box::new(EddsaSignature::from_raw(alg, encoded)?))
+                Signature::new(alg, Box::new(EddsaSignature::from_raw(alg, encoded)?))
             }
             SignatureAlgorithmFamily::RSA => {
-                Signature::new(Box::new(RsaSignature::from_raw(alg, encoded)?))
+                Signature::new(alg, Box::new(RsaSignature::from_raw(alg, encoded)?))
             }
         };
         Ok(signature)
@@ -66,7 +68,6 @@ impl Signature {
 }
 
 pub trait SignatureLike: Sync + Send {
-    fn alg(&self) -> SignatureAlgorithm;
     fn as_any(&self) -> &dyn Any;
     fn as_ref(&self) -> &[u8];
 }
@@ -131,12 +132,17 @@ pub enum SignatureEncoding {
 
 #[derive(Clone)]
 pub struct SignatureVerificationState {
+    alg: SignatureAlgorithm,
     inner: Arc<Mutex<Box<dyn SignatureVerificationStateLike>>>,
 }
 
 impl SignatureVerificationState {
-    fn new(signature_verification_state_like: Box<dyn SignatureVerificationStateLike>) -> Self {
+    fn new(
+        alg: SignatureAlgorithm,
+        signature_verification_state_like: Box<dyn SignatureVerificationStateLike>,
+    ) -> Self {
         SignatureVerificationState {
+            alg,
             inner: Arc::new(Mutex::new(signature_verification_state_like)),
         }
     }
@@ -165,16 +171,20 @@ impl SignatureVerificationState {
         if let Some(options) = &options {
             options.ensure_no_context()?;
         }
+        let alg = pk.alg();
         let signature_verification_state = match pk {
-            SignaturePublicKey::Ecdsa(pk) => {
-                SignatureVerificationState::new(Box::new(EcdsaSignatureVerificationState::new(pk)))
-            }
-            SignaturePublicKey::Eddsa(pk) => {
-                SignatureVerificationState::new(Box::new(EddsaSignatureVerificationState::new(pk)))
-            }
-            SignaturePublicKey::Rsa(pk) => {
-                SignatureVerificationState::new(Box::new(RsaSignatureVerificationState::new(pk)))
-            }
+            SignaturePublicKey::Ecdsa(pk) => SignatureVerificationState::new(
+                alg,
+                Box::new(EcdsaSignatureVerificationState::new(pk)),
+            ),
+            SignaturePublicKey::Eddsa(pk) => SignatureVerificationState::new(
+                alg,
+                Box::new(EddsaSignatureVerificationState::new(pk)),
+            ),
+            SignaturePublicKey::Rsa(pk) => SignatureVerificationState::new(
+                alg,
+                Box::new(RsaSignatureVerificationState::new(pk)),
+            ),
         };
         let handle = handles
             .signature_verification_state
@@ -184,7 +194,6 @@ impl SignatureVerificationState {
 }
 
 pub trait SignatureVerificationStateLike: Sync + Send {
-    fn alg(&self) -> SignatureAlgorithm;
     fn update(&mut self, input: &[u8]) -> Result<(), CryptoError>;
     fn verify(&self, signature: &Signature) -> Result<(), CryptoError>;
 }
@@ -303,14 +312,9 @@ impl CryptoCtx {
             .signature_verification_state
             .get(verification_state_handle)?;
         let signature = self.handles.signature.get(signature_handle)?;
-        state.locked(|state| {
-            // A signature made for another algorithm is refused, even if its bytes would verify with this key.
-            ensure!(
-                signature.inner().alg() == state.alg(),
-                CryptoError::InvalidSignature
-            );
-            state.verify(&signature)
-        })
+        // A signature made for another algorithm is refused, even if its bytes would verify with this key.
+        ensure!(signature.alg == state.alg, CryptoError::InvalidSignature);
+        state.locked(|state| state.verify(&signature))
     }
 
     pub fn signature_verification_state_close(

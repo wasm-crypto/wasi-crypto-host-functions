@@ -191,27 +191,22 @@ impl RsaSignatureKeyPair {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RsaSignature {
-    pub alg: SignatureAlgorithm,
     pub raw: Vec<u8>,
 }
 
 impl RsaSignature {
-    pub fn new(alg: SignatureAlgorithm, raw: Vec<u8>) -> Self {
-        RsaSignature { alg, raw }
+    pub fn new(raw: Vec<u8>) -> Self {
+        RsaSignature { raw }
     }
 
     pub fn from_raw(alg: SignatureAlgorithm, raw: &[u8]) -> Result<Self, CryptoError> {
         let expected_len = (modulus_bits(alg)? / 8) as usize;
         ensure!(raw.len() == expected_len, CryptoError::InvalidSignature);
-        Ok(Self::new(alg, raw.to_vec()))
+        Ok(Self::new(raw.to_vec()))
     }
 }
 
 impl SignatureLike for RsaSignature {
-    fn alg(&self) -> SignatureAlgorithm {
-        self.alg
-    }
-
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -289,13 +284,12 @@ impl SignatureStateLike for RsaSignatureState<'_> {
             .signer
             .sign_to_vec()
             .map_err(|_| CryptoError::InternalError)?;
-        let signature = RsaSignature::new(self.alg, signature);
-        Ok(Signature::new(Box::new(signature)))
+        let signature = RsaSignature::new(signature);
+        Ok(Signature::new(self.alg, Box::new(signature)))
     }
 }
 
 pub struct RsaSignatureVerificationState<'z> {
-    alg: SignatureAlgorithm,
     ctx: Pin<Box<pkey::PKey<pkey::Public>>>,
     verifier: boring::sign::Verifier<'z>,
 }
@@ -310,19 +304,11 @@ impl RsaSignatureVerificationState<'_> {
             .set_rsa_padding(padding_alg)
             .expect("Unexpected padding");
 
-        RsaSignatureVerificationState {
-            alg: pk.alg,
-            ctx,
-            verifier,
-        }
+        RsaSignatureVerificationState { ctx, verifier }
     }
 }
 
 impl SignatureVerificationStateLike for RsaSignatureVerificationState<'_> {
-    fn alg(&self) -> SignatureAlgorithm {
-        self.alg
-    }
-
     fn update(&mut self, input: &[u8]) -> Result<(), CryptoError> {
         self.verifier
             .update(input)
