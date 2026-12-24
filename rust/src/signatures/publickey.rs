@@ -1,5 +1,6 @@
 use super::ecdsa::*;
 use super::eddsa::*;
+use super::pq::*;
 use super::rsa::*;
 use super::*;
 use crate::asymmetric_common::*;
@@ -9,6 +10,7 @@ pub enum SignaturePublicKey {
     Ecdsa(EcdsaSignaturePublicKey),
     Eddsa(EddsaSignaturePublicKey),
     Rsa(RsaSignaturePublicKey),
+    PostQuantum(PqSignaturePublicKey),
 }
 
 impl SignaturePublicKey {
@@ -17,6 +19,7 @@ impl SignaturePublicKey {
             SignaturePublicKey::Ecdsa(x) => x.alg,
             SignaturePublicKey::Eddsa(x) => x.alg,
             SignaturePublicKey::Rsa(x) => x.alg,
+            SignaturePublicKey::PostQuantum(x) => x.alg,
         }
     }
 
@@ -35,6 +38,9 @@ impl SignaturePublicKey {
             SignatureAlgorithmFamily::RSA => {
                 SignaturePublicKey::Rsa(RsaSignaturePublicKey::import(alg, encoded, encoding)?)
             }
+            SignatureAlgorithmFamily::PostQuantum => SignaturePublicKey::PostQuantum(
+                PqSignaturePublicKey::import(alg, encoded, encoding)?,
+            ),
         };
         Ok(pk)
     }
@@ -44,6 +50,7 @@ impl SignaturePublicKey {
             SignaturePublicKey::Ecdsa(pk) => pk.export(encoding)?,
             SignaturePublicKey::Eddsa(pk) => pk.export(encoding)?,
             SignaturePublicKey::Rsa(pk) => pk.export(encoding)?,
+            SignaturePublicKey::PostQuantum(pk) => pk.export(encoding)?,
         };
         Ok(raw_pk)
     }

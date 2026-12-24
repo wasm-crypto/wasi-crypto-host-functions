@@ -6,6 +6,7 @@ use subtle::ConstantTimeEq;
 use super::ecdsa::*;
 use super::eddsa::*;
 use super::keypair::*;
+use super::pq::*;
 use super::publickey::*;
 use super::rsa::*;
 use super::*;
@@ -50,6 +51,9 @@ impl Signature {
             }
             SignatureAlgorithmFamily::RSA => {
                 Signature::new(alg, Box::new(RsaSignature::from_raw(alg, encoded)?))
+            }
+            SignatureAlgorithmFamily::PostQuantum => {
+                Signature::new(alg, Box::new(PqSignature::from_raw(alg, encoded)?))
             }
         };
         Ok(signature)
@@ -101,11 +105,12 @@ impl SignatureState {
         options: Option<SignatureOptions>,
     ) -> Result<Handle, CryptoError> {
         let kp = handles.keypair.get(kp_handle)?.into_signature_keypair()?;
-        // None of the supported algorithms has a context.
-        if let Some(options) = &options {
-            options.ensure_no_context()?;
-        }
+        let context = options.and_then(|options| options.context());
         let signature_state = match kp {
+            SignatureKeyPair::PostQuantum(kp) => {
+                SignatureState::new(kp.open(context.unwrap_or_default())?)
+            }
+            _ if context.is_some() => bail!(CryptoError::UnsupportedOption),
             SignatureKeyPair::Ecdsa(kp) => {
                 SignatureState::new(Box::new(EcdsaSignatureState::new(kp)))
             }
@@ -167,12 +172,13 @@ impl SignatureVerificationState {
             .publickey
             .get(pk_handle)?
             .into_signature_public_key()?;
-        // None of the supported algorithms has a context.
-        if let Some(options) = &options {
-            options.ensure_no_context()?;
-        }
+        let context = options.and_then(|options| options.context());
         let alg = pk.alg();
         let signature_verification_state = match pk {
+            SignaturePublicKey::PostQuantum(pk) => {
+                SignatureVerificationState::new(alg, pk.open(context.unwrap_or_default())?)
+            }
+            _ if context.is_some() => bail!(CryptoError::UnsupportedOption),
             SignaturePublicKey::Ecdsa(pk) => SignatureVerificationState::new(
                 alg,
                 Box::new(EcdsaSignatureVerificationState::new(pk)),

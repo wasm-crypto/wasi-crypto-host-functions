@@ -1,6 +1,7 @@
 mod ecdsa;
 mod eddsa;
 mod keypair;
+mod pq;
 mod publickey;
 mod rsa;
 mod secretkey;
@@ -37,12 +38,16 @@ pub enum SignatureAlgorithm {
     RSA_PSS_3072_SHA384,
     RSA_PSS_3072_SHA512,
     RSA_PSS_4096_SHA512,
+    ML_DSA_44,
+    ML_DSA_65,
+    ML_DSA_87,
 }
 
 pub enum SignatureAlgorithmFamily {
     ECDSA,
     EdDSA,
     RSA,
+    PostQuantum,
 }
 
 impl SignatureAlgorithm {
@@ -64,6 +69,9 @@ impl SignatureAlgorithm {
             | SignatureAlgorithm::RSA_PSS_3072_SHA384
             | SignatureAlgorithm::RSA_PSS_3072_SHA512
             | SignatureAlgorithm::RSA_PSS_4096_SHA512 => SignatureAlgorithmFamily::RSA,
+            SignatureAlgorithm::ML_DSA_44
+            | SignatureAlgorithm::ML_DSA_65
+            | SignatureAlgorithm::ML_DSA_87 => SignatureAlgorithmFamily::PostQuantum,
         }
     }
 }
@@ -93,6 +101,10 @@ impl TryFrom<&str> for SignatureAlgorithm {
             "RSA_PSS_3072_SHA512" => Ok(SignatureAlgorithm::RSA_PSS_3072_SHA512),
             "RSA_PSS_4096_SHA512" => Ok(SignatureAlgorithm::RSA_PSS_4096_SHA512),
 
+            "ML-DSA-44" => Ok(SignatureAlgorithm::ML_DSA_44),
+            "ML-DSA-65" => Ok(SignatureAlgorithm::ML_DSA_65),
+            "ML-DSA-87" => Ok(SignatureAlgorithm::ML_DSA_87),
+
             _ => bail!(CryptoError::UnsupportedAlgorithm),
         }
     }
@@ -109,15 +121,8 @@ pub struct SignatureOptions {
 }
 
 impl SignatureOptions {
-    /// Refuses a context, even an empty one.
-    ///
-    /// Quietly ignoring it would make signatures valid in contexts they were never meant for.
-    pub(crate) fn ensure_no_context(&self) -> Result<(), CryptoError> {
-        ensure!(
-            self.inner.lock().unwrap().context.is_none(),
-            CryptoError::UnsupportedOption
-        );
-        Ok(())
+    pub(crate) fn context(&self) -> Option<Vec<u8>> {
+        self.inner.lock().unwrap().context.clone()
     }
 }
 
@@ -409,6 +414,7 @@ fn test_signatures_update_after_sign() {
         "ECDSA_K256_SHA256",
         "ECDSA_P384_SHA384",
         "RSA_PSS_2048_SHA256",
+        "ML-DSA-44",
     ] {
         let kp = ctx
             .keypair_generate(AlgorithmType::Signatures, alg, None)
@@ -465,6 +471,7 @@ fn test_signatures_verification_errors() {
         ("Ed25519", None),
         ("ECDSA_P256_SHA256", Some("ECDSA_K256_SHA256")),
         ("RSA_PSS_2048_SHA256", Some("RSA_PKCS1_2048_SHA256")),
+        ("ML-DSA-44", None),
     ] {
         let (pk, signature) = sign(alg);
         verify(pk, b"test", signature).unwrap();
@@ -504,5 +511,103 @@ fn test_signatures_verification_errors() {
                 Err(CryptoError::InvalidSignature)
             ));
         }
+    }
+}
+
+#[test]
+fn test_signatures_post_quantum() {
+    use asymmetric_common::{KeyPairEncoding, PublicKeyEncoding};
+
+    use crate::{AlgorithmType, CryptoCtx};
+
+    let ctx = CryptoCtx::new();
+    let to_vec = |array_output| {
+        let mut bytes = vec![0u8; ctx.array_output_len(array_output).unwrap()];
+        ctx.array_output_pull(array_output, &mut bytes).unwrap();
+        bytes
+    };
+    let with_context = |context: &[u8]| {
+        let options = ctx.options_open(AlgorithmType::Signatures).unwrap();
+        ctx.options_set(options, "context", context).unwrap();
+        options
+    };
+
+    for (alg, kp_len, pk_len, signature_len) in [
+        ("ML-DSA-44", 32, 1312, 2420),
+        ("ML-DSA-65", 32, 1952, 3309),
+        ("ML-DSA-87", 32, 2592, 4627),
+    ] {
+        let import_kp = |raw: &[u8]| {
+            ctx.keypair_import(AlgorithmType::Signatures, alg, raw, KeyPairEncoding::Raw)
+        };
+        let import_pk = |raw: &[u8]| {
+            ctx.publickey_import(AlgorithmType::Signatures, alg, raw, PublicKeyEncoding::Raw)
+        };
+        for (kp_len, pk_len) in [(kp_len - 1, pk_len - 1), (kp_len + 1, pk_len + 1)] {
+            assert!(matches!(
+                import_kp(&vec![0u8; kp_len]),
+                Err(CryptoError::InvalidKey)
+            ));
+            assert!(matches!(
+                import_pk(&vec![0u8; pk_len]),
+                Err(CryptoError::InvalidKey)
+            ));
+        }
+
+        let kp = ctx
+            .keypair_generate(AlgorithmType::Signatures, alg, None)
+            .unwrap();
+        let pk = ctx.keypair_publickey(kp).unwrap();
+        let raw_kp = to_vec(ctx.keypair_export(kp, KeyPairEncoding::Raw).unwrap());
+        let kp = import_kp(&raw_kp).unwrap();
+        let pk = import_pk(&to_vec(
+            ctx.publickey_export(pk, PublicKeyEncoding::Raw).unwrap(),
+        ))
+        .unwrap();
+
+        let sign = |state| {
+            ctx.signature_state_update(state, b"te").unwrap();
+            ctx.signature_state_update(state, b"st").unwrap();
+            let signature = ctx.signature_state_sign(state).unwrap();
+            let raw = to_vec(
+                ctx.signature_export(signature, SignatureEncoding::Raw)
+                    .unwrap(),
+            );
+            assert_eq!(raw.len(), signature_len);
+            ctx.signature_import(alg, &raw, SignatureEncoding::Raw)
+                .unwrap()
+        };
+        let verify = |state, signature| {
+            ctx.signature_verification_state_update(state, b"test")
+                .unwrap();
+            ctx.signature_verification_state_verify(state, signature)
+        };
+        let open_verification = |context| {
+            ctx.signature_verification_state_open_with_options(pk, with_context(context))
+                .unwrap()
+        };
+
+        let state = ctx
+            .signature_state_open_with_options(kp, with_context(&[1u8; 255]))
+            .unwrap();
+        let signature = sign(state);
+        verify(open_verification(&[1u8; 255]), signature).unwrap();
+        assert!(matches!(
+            verify(open_verification(b"another context"), signature),
+            Err(CryptoError::VerificationFailed)
+        ));
+
+        let signature = sign(ctx.signature_state_open(kp).unwrap());
+        verify(open_verification(b""), signature).unwrap();
+
+        let too_long = with_context(&[1u8; 256]);
+        assert!(matches!(
+            ctx.signature_state_open_with_options(kp, too_long),
+            Err(CryptoError::InvalidLength)
+        ));
+        assert!(matches!(
+            ctx.signature_verification_state_open_with_options(pk, too_long),
+            Err(CryptoError::InvalidLength)
+        ));
     }
 }

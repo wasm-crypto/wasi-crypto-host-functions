@@ -18,6 +18,7 @@ aes-gcm = "0.11.1"
 anyhow = "1.0.105"
 rkyv = { version = "0.8.18", features = ["std"] }
 boring = { version = "5.7.2" }
+boring-sys = "5.7.2"
 byteorder = "1.5.1"
 chacha20poly1305 = "0.11.0"
 derivative = "2.2.0"

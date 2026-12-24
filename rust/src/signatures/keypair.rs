@@ -1,5 +1,6 @@
 use super::ecdsa::*;
 use super::eddsa::*;
+use super::pq::*;
 use super::publickey::*;
 use super::rsa::*;
 use super::*;
@@ -12,6 +13,7 @@ pub enum SignatureKeyPair {
     Ecdsa(EcdsaSignatureKeyPair),
     Eddsa(EddsaSignatureKeyPair),
     Rsa(RsaSignatureKeyPair),
+    PostQuantum(PqSignatureKeyPair),
 }
 
 impl SignatureKeyPair {
@@ -20,6 +22,7 @@ impl SignatureKeyPair {
             SignatureKeyPair::Ecdsa(kp) => kp.export(encoding)?,
             SignatureKeyPair::Eddsa(kp) => kp.export(encoding)?,
             SignatureKeyPair::Rsa(kp) => kp.export(encoding)?,
+            SignatureKeyPair::PostQuantum(kp) => kp.export(encoding)?,
         };
         Ok(encoded)
     }
@@ -29,9 +32,10 @@ impl SignatureKeyPair {
         options: Option<SignatureOptions>,
     ) -> Result<SignatureKeyPair, CryptoError> {
         // Contexts belong to signatures, not to keys.
-        if let Some(options) = &options {
-            options.ensure_no_context()?;
-        }
+        ensure!(
+            options.as_ref().and_then(|o| o.context()).is_none(),
+            CryptoError::UnsupportedOption
+        );
         let kp = match alg.family() {
             SignatureAlgorithmFamily::ECDSA => {
                 SignatureKeyPair::Ecdsa(EcdsaSignatureKeyPair::generate(alg, options)?)
@@ -41,6 +45,9 @@ impl SignatureKeyPair {
             }
             SignatureAlgorithmFamily::RSA => {
                 SignatureKeyPair::Rsa(RsaSignatureKeyPair::generate(alg, options)?)
+            }
+            SignatureAlgorithmFamily::PostQuantum => {
+                SignatureKeyPair::PostQuantum(PqSignatureKeyPair::generate(alg)?)
             }
         };
         Ok(kp)
@@ -61,6 +68,9 @@ impl SignatureKeyPair {
             SignatureAlgorithmFamily::RSA => {
                 SignatureKeyPair::Rsa(RsaSignatureKeyPair::import(alg, encoded, encoding)?)
             }
+            SignatureAlgorithmFamily::PostQuantum => {
+                SignatureKeyPair::PostQuantum(PqSignatureKeyPair::import(alg, encoded, encoding)?)
+            }
         };
         Ok(kp)
     }
@@ -70,6 +80,7 @@ impl SignatureKeyPair {
             SignatureKeyPair::Ecdsa(kp) => SignaturePublicKey::Ecdsa(kp.public_key()?),
             SignatureKeyPair::Eddsa(kp) => SignaturePublicKey::Eddsa(kp.public_key()?),
             SignatureKeyPair::Rsa(kp) => SignaturePublicKey::Rsa(kp.public_key()?),
+            SignatureKeyPair::PostQuantum(kp) => SignaturePublicKey::PostQuantum(kp.public_key()),
         };
         Ok(pk)
     }
