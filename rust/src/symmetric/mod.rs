@@ -504,6 +504,11 @@ fn test_session() {
 
     ctx.symmetric_state_squeeze(symmetric_state, &mut squeezed_2)
         .unwrap();
-    ctx.symmetric_state_close(symmetric_state).unwrap();
     assert_eq!(squeezed, squeezed_2);
+
+    assert!(matches!(
+        ctx.symmetric_state_decrypt(symmetric_state, &mut msg2, &ciphertext_with_tag),
+        Err(CryptoError::InvalidTag)
+    ));
+    ctx.symmetric_state_close(symmetric_state).unwrap();
 }

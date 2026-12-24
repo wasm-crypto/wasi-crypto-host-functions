@@ -172,12 +172,6 @@ impl SymmetricStateLike for ChaChaPolySymmetricState {
         Ok(TAG_LEN)
     }
 
-    fn encrypt_unchecked(&mut self, out: &mut [u8], data: &[u8]) -> Result<usize, CryptoError> {
-        let tag = self.encrypt_detached_unchecked(&mut out[..data.len()], data)?;
-        out[data.len()..].copy_from_slice(tag.as_ref());
-        Ok(out.len())
-    }
-
     fn encrypt_detached_unchecked(
         &mut self,
         out: &mut [u8],
@@ -208,11 +202,6 @@ impl SymmetricStateLike for ChaChaPolySymmetricState {
         .to_vec();
 
         Ok(SymmetricTag::new(self.alg, raw_tag))
-    }
-
-    fn decrypt_unchecked(&mut self, out: &mut [u8], data: &[u8]) -> Result<usize, CryptoError> {
-        let raw_tag = &data[out.len()..].to_vec();
-        self.decrypt_detached_unchecked(out, &data[..out.len()], raw_tag)
     }
 
     fn decrypt_detached_unchecked(

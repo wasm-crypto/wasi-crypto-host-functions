@@ -130,8 +130,10 @@ pub trait SymmetricStateLike: CloneState + Sync + Send {
         bail!(CryptoError::InvalidOperation)
     }
 
-    fn encrypt_unchecked(&mut self, _out: &mut [u8], _data: &[u8]) -> Result<usize, CryptoError> {
-        bail!(CryptoError::InvalidOperation)
+    fn encrypt_unchecked(&mut self, out: &mut [u8], data: &[u8]) -> Result<usize, CryptoError> {
+        let tag = self.encrypt_detached_unchecked(&mut out[..data.len()], data)?;
+        out[data.len()..].copy_from_slice(tag.as_ref());
+        Ok(out.len())
     }
 
     fn encrypt(&mut self, out: &mut [u8], data: &[u8]) -> Result<usize, CryptoError> {
@@ -171,8 +173,9 @@ pub trait SymmetricStateLike: CloneState + Sync + Send {
         self.encrypt_detached_unchecked(out, data)
     }
 
-    fn decrypt_unchecked(&mut self, _out: &mut [u8], _data: &[u8]) -> Result<usize, CryptoError> {
-        bail!(CryptoError::InvalidOperation)
+    fn decrypt_unchecked(&mut self, out: &mut [u8], data: &[u8]) -> Result<usize, CryptoError> {
+        let (data, raw_tag) = data.split_at(out.len());
+        self.decrypt_detached_unchecked(out, data, raw_tag)
     }
 
     fn decrypt(&mut self, out: &mut [u8], data: &[u8]) -> Result<usize, CryptoError> {

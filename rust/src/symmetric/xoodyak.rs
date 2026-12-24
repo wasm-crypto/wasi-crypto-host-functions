@@ -177,18 +177,6 @@ impl SymmetricStateLike for XoodyakSymmetricState {
         Ok(XOODYAK_AUTH_TAG_BYTES)
     }
 
-    fn encrypt_unchecked(&mut self, out: &mut [u8], data: &[u8]) -> Result<usize, CryptoError> {
-        let ct_len = data
-            .len()
-            .checked_add(XOODYAK_AUTH_TAG_BYTES)
-            .ok_or(CryptoError::Overflow)?;
-        match self.xoodyak_state.aead_encrypt(out, Some(data)) {
-            Err(XoodyakError::KeyRequired) => Err(CryptoError::InvalidOperation),
-            Err(_) => Err(CryptoError::Overflow),
-            Ok(()) => Ok(ct_len),
-        }
-    }
-
     fn encrypt_detached_unchecked(
         &mut self,
         out: &mut [u8],
@@ -201,18 +189,6 @@ impl SymmetricStateLike for XoodyakSymmetricState {
                 let symmetric_tag = SymmetricTag::new(self.alg(), xoodyak_tag.as_ref().to_vec());
                 Ok(symmetric_tag)
             }
-        }
-    }
-
-    fn decrypt_unchecked(&mut self, out: &mut [u8], data: &[u8]) -> Result<usize, CryptoError> {
-        let msg_len = data
-            .len()
-            .checked_sub(XOODYAK_AUTH_TAG_BYTES)
-            .ok_or(CryptoError::Overflow)?;
-        match self.xoodyak_state.aead_decrypt(out, data) {
-            Err(XoodyakError::KeyRequired) => Err(CryptoError::InvalidOperation),
-            Err(_) => Err(CryptoError::Overflow),
-            Ok(()) => Ok(msg_len),
         }
     }
 
