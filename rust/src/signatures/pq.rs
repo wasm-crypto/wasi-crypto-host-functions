@@ -8,6 +8,8 @@ use crate::asymmetric_common::*;
 use crate::error::*;
 use crate::rand::SecureRandom;
 
+const MAX_BUFFERED_LEN: usize = 1024 * 1024;
+
 /// Returns the public key and signature lengths.
 fn lengths(alg: SignatureAlgorithm) -> Result<(usize, usize), CryptoError> {
     let (pk_len, signature_len) = match alg {
@@ -20,9 +22,26 @@ fn lengths(alg: SignatureAlgorithm) -> Result<(usize, usize), CryptoError> {
         SignatureAlgorithm::ML_DSA_87 => {
             (ffi::MLDSA87_PUBLIC_KEY_BYTES, ffi::MLDSA87_SIGNATURE_BYTES)
         }
+        SignatureAlgorithm::SLH_DSA_SHA2_128S => (
+            ffi::SLHDSA_SHA2_128S_PUBLIC_KEY_BYTES,
+            ffi::SLHDSA_SHA2_128S_SIGNATURE_BYTES,
+        ),
+        SignatureAlgorithm::SLH_DSA_SHAKE_256F => (
+            ffi::SLHDSA_SHAKE_256F_PUBLIC_KEY_BYTES,
+            ffi::SLHDSA_SHAKE_256F_SIGNATURE_BYTES,
+        ),
         _ => bail!(CryptoError::UnsupportedAlgorithm),
     };
     Ok((pk_len as usize, signature_len as usize))
+}
+
+fn seed_len(alg: SignatureAlgorithm) -> usize {
+    let len = match alg {
+        SignatureAlgorithm::SLH_DSA_SHA2_128S => ffi::SLHDSA_SHA2_128S_SEED_BYTES,
+        SignatureAlgorithm::SLH_DSA_SHAKE_256F => ffi::SLHDSA_SHAKE_256F_SEED_BYTES,
+        _ => ffi::MLDSA_SEED_BYTES,
+    };
+    len as usize
 }
 
 #[derive(Clone)]
@@ -30,23 +49,34 @@ pub struct PqSignatureKeyPair {
     alg: SignatureAlgorithm,
     raw: Zeroizing<Vec<u8>>,
     raw_pk: Vec<u8>,
-    mldsa: Arc<dyn MlDsaKeyPair>, // expanding the seed is slow, so only do it once
+    mldsa: Option<Arc<dyn MlDsaKeyPair>>, // expanding the seed is slow, so only do it once
 }
 
 impl PqSignatureKeyPair {
     pub fn generate(alg: SignatureAlgorithm) -> Result<Self, CryptoError> {
-        let mut seed = Zeroizing::new(vec![0u8; ffi::MLDSA_SEED_BYTES as usize]);
+        let mut seed = Zeroizing::new(vec![0u8; seed_len(alg)]);
         SecureRandom::new().fill(&mut seed)?;
         Self::from_seed(alg, &seed)
     }
 
     fn from_seed(alg: SignatureAlgorithm, seed: &[u8]) -> Result<Self, CryptoError> {
-        match alg {
-            SignatureAlgorithm::ML_DSA_44 => mldsa44::expand(seed),
-            SignatureAlgorithm::ML_DSA_65 => mldsa65::expand(seed),
-            SignatureAlgorithm::ML_DSA_87 => mldsa87::expand(seed),
+        let generate = match alg {
+            SignatureAlgorithm::ML_DSA_44 => return mldsa44::expand(seed),
+            SignatureAlgorithm::ML_DSA_65 => return mldsa65::expand(seed),
+            SignatureAlgorithm::ML_DSA_87 => return mldsa87::expand(seed),
+            SignatureAlgorithm::SLH_DSA_SHA2_128S => ffi::SLHDSA_SHA2_128S_generate_key_from_seed,
+            SignatureAlgorithm::SLH_DSA_SHAKE_256F => ffi::SLHDSA_SHAKE_256F_generate_key_from_seed,
             _ => bail!(CryptoError::UnsupportedAlgorithm),
-        }
+        };
+        let mut raw_pk = vec![0u8; lengths(alg)?.0];
+        let mut raw = Zeroizing::new(vec![0u8; 2 * raw_pk.len()]);
+        unsafe { generate(raw_pk.as_mut_ptr(), raw.as_mut_ptr(), seed.as_ptr()) };
+        Ok(PqSignatureKeyPair {
+            alg,
+            raw,
+            raw_pk,
+            mldsa: None,
+        })
     }
 
     pub fn import(
@@ -58,7 +88,12 @@ impl PqSignatureKeyPair {
             encoding == KeyPairEncoding::Raw,
             CryptoError::UnsupportedEncoding
         );
-        Self::from_seed(alg, encoded)
+        let seed = encoded
+            .get(..seed_len(alg))
+            .ok_or(CryptoError::InvalidKey)?;
+        let kp = Self::from_seed(alg, seed)?;
+        ensure!(kp.raw.as_slice() == encoded, CryptoError::InvalidKey); // SLH-DSA key pairs also include a part of the public key
+        Ok(kp)
     }
 
     pub fn export(&self, encoding: KeyPairEncoding) -> Result<Vec<u8>, CryptoError> {
@@ -76,7 +111,10 @@ impl PqSignatureKeyPair {
     }
 
     pub fn open(&self, context: Vec<u8>) -> Result<Box<dyn SignatureStateLike>, CryptoError> {
-        self.mldsa.clone().open(&context)
+        match &self.mldsa {
+            Some(kp) => kp.clone().open(&context),
+            None => Ok(Box::new(SlhDsaState::new(self.alg, &self.raw, context)?)),
+        }
     }
 }
 
@@ -118,7 +156,7 @@ impl PqSignaturePublicKey {
             SignatureAlgorithm::ML_DSA_44 => mldsa44::verifier(&self.raw, &context),
             SignatureAlgorithm::ML_DSA_65 => mldsa65::verifier(&self.raw, &context),
             SignatureAlgorithm::ML_DSA_87 => mldsa87::verifier(&self.raw, &context),
-            _ => bail!(CryptoError::UnsupportedAlgorithm),
+            _ => Ok(Box::new(SlhDsaState::new(self.alg, &self.raw, context)?)),
         }
     }
 }
@@ -185,7 +223,7 @@ macro_rules! mldsa {
                     alg,
                     raw: seed.to_vec().into(),
                     raw_pk,
-                    mldsa: kp,
+                    mldsa: Some(kp),
                 })
             }
 
@@ -316,3 +354,90 @@ mldsa!(
     MLDSA87_sign_message_representative as sign_mu,
     MLDSA87_verify_message_representative as verify_mu
 );
+
+/// Signs or verifies, depending on the key.
+///
+/// The message is buffered because SLH-DSA has to read it twice.
+struct SlhDsaState {
+    alg: SignatureAlgorithm,
+    key: Zeroizing<Vec<u8>>,
+    context: Vec<u8>,
+    input: Vec<u8>,
+}
+
+impl SlhDsaState {
+    fn new(alg: SignatureAlgorithm, key: &[u8], context: Vec<u8>) -> Result<Self, CryptoError> {
+        ensure!(context.len() <= 255, CryptoError::InvalidLength);
+        Ok(SlhDsaState {
+            alg,
+            key: key.to_vec().into(),
+            context,
+            input: vec![],
+        })
+    }
+
+    fn buffer(&mut self, input: &[u8]) -> Result<(), CryptoError> {
+        ensure!(
+            input.len() <= MAX_BUFFERED_LEN - self.input.len(),
+            CryptoError::Overflow
+        );
+        self.input.extend_from_slice(input);
+        Ok(())
+    }
+}
+
+impl SignatureStateLike for SlhDsaState {
+    fn update(&mut self, input: &[u8]) -> Result<(), CryptoError> {
+        self.buffer(input)
+    }
+
+    fn sign(&mut self) -> Result<Signature, CryptoError> {
+        let sign = match self.alg {
+            SignatureAlgorithm::SLH_DSA_SHA2_128S => ffi::SLHDSA_SHA2_128S_sign,
+            SignatureAlgorithm::SLH_DSA_SHAKE_256F => ffi::SLHDSA_SHAKE_256F_sign,
+            _ => bail!(CryptoError::UnsupportedAlgorithm),
+        };
+        let mut raw = vec![0u8; lengths(self.alg)?.1];
+        let res = unsafe {
+            sign(
+                raw.as_mut_ptr(),
+                self.key.as_ptr(),
+                self.input.as_ptr(),
+                self.input.len(),
+                self.context.as_ptr(),
+                self.context.len(),
+            )
+        };
+        ensure!(res == 1, CryptoError::InternalError);
+        Ok(Signature::new(self.alg, Box::new(PqSignature { raw })))
+    }
+}
+
+impl SignatureVerificationStateLike for SlhDsaState {
+    fn update(&mut self, input: &[u8]) -> Result<(), CryptoError> {
+        self.buffer(input)
+    }
+
+    fn verify(&self, signature: &Signature) -> Result<(), CryptoError> {
+        let verify = match self.alg {
+            SignatureAlgorithm::SLH_DSA_SHA2_128S => ffi::SLHDSA_SHA2_128S_verify,
+            SignatureAlgorithm::SLH_DSA_SHAKE_256F => ffi::SLHDSA_SHAKE_256F_verify,
+            _ => bail!(CryptoError::UnsupportedAlgorithm),
+        };
+        let signature = signature.inner();
+        let raw = signature.as_ref().as_ref();
+        let res = unsafe {
+            verify(
+                raw.as_ptr(),
+                raw.len(),
+                self.key.as_ptr(),
+                self.input.as_ptr(),
+                self.input.len(),
+                self.context.as_ptr(),
+                self.context.len(),
+            )
+        };
+        ensure!(res == 1, CryptoError::VerificationFailed);
+        Ok(())
+    }
+}

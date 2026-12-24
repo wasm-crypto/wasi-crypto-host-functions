@@ -41,6 +41,8 @@ pub enum SignatureAlgorithm {
     ML_DSA_44,
     ML_DSA_65,
     ML_DSA_87,
+    SLH_DSA_SHA2_128S,
+    SLH_DSA_SHAKE_256F,
 }
 
 pub enum SignatureAlgorithmFamily {
@@ -71,7 +73,9 @@ impl SignatureAlgorithm {
             | SignatureAlgorithm::RSA_PSS_4096_SHA512 => SignatureAlgorithmFamily::RSA,
             SignatureAlgorithm::ML_DSA_44
             | SignatureAlgorithm::ML_DSA_65
-            | SignatureAlgorithm::ML_DSA_87 => SignatureAlgorithmFamily::PostQuantum,
+            | SignatureAlgorithm::ML_DSA_87
+            | SignatureAlgorithm::SLH_DSA_SHA2_128S
+            | SignatureAlgorithm::SLH_DSA_SHAKE_256F => SignatureAlgorithmFamily::PostQuantum,
         }
     }
 }
@@ -104,6 +108,9 @@ impl TryFrom<&str> for SignatureAlgorithm {
             "ML-DSA-44" => Ok(SignatureAlgorithm::ML_DSA_44),
             "ML-DSA-65" => Ok(SignatureAlgorithm::ML_DSA_65),
             "ML-DSA-87" => Ok(SignatureAlgorithm::ML_DSA_87),
+
+            "SLH-DSA-SHA2-128S" => Ok(SignatureAlgorithm::SLH_DSA_SHA2_128S),
+            "SLH-DSA-SHAKE-256F" => Ok(SignatureAlgorithm::SLH_DSA_SHAKE_256F),
 
             _ => bail!(CryptoError::UnsupportedAlgorithm),
         }
@@ -415,6 +422,7 @@ fn test_signatures_update_after_sign() {
         "ECDSA_P384_SHA384",
         "RSA_PSS_2048_SHA256",
         "ML-DSA-44",
+        "SLH-DSA-SHA2-128S",
     ] {
         let kp = ctx
             .keypair_generate(AlgorithmType::Signatures, alg, None)
@@ -472,6 +480,7 @@ fn test_signatures_verification_errors() {
         ("ECDSA_P256_SHA256", Some("ECDSA_K256_SHA256")),
         ("RSA_PSS_2048_SHA256", Some("RSA_PKCS1_2048_SHA256")),
         ("ML-DSA-44", None),
+        ("SLH-DSA-SHA2-128S", None),
     ] {
         let (pk, signature) = sign(alg);
         verify(pk, b"test", signature).unwrap();
@@ -536,6 +545,8 @@ fn test_signatures_post_quantum() {
         ("ML-DSA-44", 32, 1312, 2420),
         ("ML-DSA-65", 32, 1952, 3309),
         ("ML-DSA-87", 32, 2592, 4627),
+        ("SLH-DSA-SHA2-128S", 64, 32, 7856),
+        ("SLH-DSA-SHAKE-256F", 128, 64, 49856),
     ] {
         let import_kp = |raw: &[u8]| {
             ctx.keypair_import(AlgorithmType::Signatures, alg, raw, KeyPairEncoding::Raw)
@@ -558,8 +569,12 @@ fn test_signatures_post_quantum() {
             .keypair_generate(AlgorithmType::Signatures, alg, None)
             .unwrap();
         let pk = ctx.keypair_publickey(kp).unwrap();
-        let raw_kp = to_vec(ctx.keypair_export(kp, KeyPairEncoding::Raw).unwrap());
+        let mut raw_kp = to_vec(ctx.keypair_export(kp, KeyPairEncoding::Raw).unwrap());
         let kp = import_kp(&raw_kp).unwrap();
+        if alg.starts_with("SLH-DSA") {
+            raw_kp[kp_len - 1] ^= 1; // the end is the public key
+            assert!(matches!(import_kp(&raw_kp), Err(CryptoError::InvalidKey)));
+        }
         let pk = import_pk(&to_vec(
             ctx.publickey_export(pk, PublicKeyEncoding::Raw).unwrap(),
         ))
@@ -609,5 +624,15 @@ fn test_signatures_post_quantum() {
             ctx.signature_verification_state_open_with_options(pk, too_long),
             Err(CryptoError::InvalidLength)
         ));
+
+        let state = ctx.signature_state_open(kp).unwrap();
+        ctx.signature_state_update(state, &[0u8; 1024 * 1024])
+            .unwrap();
+        let updated = ctx.signature_state_update(state, b"x");
+        if alg.starts_with("SLH-DSA") {
+            assert!(matches!(updated, Err(CryptoError::Overflow)));
+        } else {
+            updated.unwrap();
+        }
     }
 }
