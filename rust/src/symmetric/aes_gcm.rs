@@ -1,5 +1,4 @@
 use std::convert::TryInto;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::aes_gcm::aead::{AeadInOut, KeyInit};
 use ::aes_gcm::{Aes128Gcm, Aes256Gcm, AesGcm};
@@ -30,8 +29,7 @@ pub struct AesGcmSymmetricState {
     #[derivative(Debug = "ignore")]
     ctx: AesGcmVariant,
     ad: Vec<u8>,
-    nonce: [u8; NONCE_LEN],
-    encrypted: Arc<AtomicBool>, // shared with clones, so that the nonce is only used once
+    nonce: Nonce,
 }
 
 #[derive(Clone, Debug, Eq)]
@@ -120,12 +118,8 @@ impl AesGcmSymmetricState {
             .as_any()
             .downcast_ref::<AesGcmSymmetricKey>()
             .ok_or(CryptoError::InvalidKey)?;
-        let options = options.as_ref().ok_or(CryptoError::NonceRequired)?;
-        let inner = options.inner.lock().unwrap();
-        let nonce_vec = inner.nonce.as_ref().ok_or(CryptoError::NonceRequired)?;
-        ensure!(nonce_vec.len() == NONCE_LEN, CryptoError::InvalidNonce);
-        let mut nonce = [0u8; NONCE_LEN];
-        nonce.copy_from_slice(nonce_vec);
+        let options = options.unwrap_or_default();
+        let nonce = options.nonce(NONCE_LEN)?;
         let aes_gcm_impl = match alg {
             SymmetricAlgorithm::Aes128Gcm => AesGcmVariant::Aes128(
                 Aes128Gcm::new_from_slice(key.as_raw()?).map_err(|_| CryptoError::InvalidKey)?,
@@ -137,12 +131,11 @@ impl AesGcmSymmetricState {
         };
         let state = AesGcmSymmetricState {
             alg,
-            options: options.clone(),
+            options,
             size_limit,
             ctx: aes_gcm_impl,
             ad: vec![],
             nonce,
-            encrypted: Arc::default(),
         };
         Ok(state)
     }
@@ -186,21 +179,17 @@ impl SymmetricStateLike for AesGcmSymmetricState {
         out: &mut [u8],
         data: &[u8],
     ) -> Result<SymmetricTag, CryptoError> {
-        ensure!(
-            !self.encrypted.swap(true, Ordering::Relaxed),
-            CryptoError::NonceRequired
-        );
-        let nonce = &self.nonce;
+        let nonce = self
+            .nonce
+            .for_encryption()?
+            .try_into()
+            .map_err(|_| CryptoError::InvalidNonce)?;
         if out.as_ptr() != data.as_ptr() {
             out.copy_from_slice(data);
         }
         let raw_tag = match &self.ctx {
-            AesGcmVariant::Aes128(x) => {
-                x.encrypt_inout_detached(nonce.into(), &self.ad, out.into())
-            }
-            AesGcmVariant::Aes256(x) => {
-                x.encrypt_inout_detached(nonce.into(), &self.ad, out.into())
-            }
+            AesGcmVariant::Aes128(x) => x.encrypt_inout_detached(nonce, &self.ad, out.into()),
+            AesGcmVariant::Aes256(x) => x.encrypt_inout_detached(nonce, &self.ad, out.into()),
         }
         .map_err(|_| CryptoError::InternalError)?
         .to_vec();
@@ -219,22 +208,18 @@ impl SymmetricStateLike for AesGcmSymmetricState {
         data: &[u8],
         raw_tag: &[u8],
     ) -> Result<usize, CryptoError> {
-        ensure!(
-            !self.encrypted.load(Ordering::Relaxed),
-            CryptoError::NonceRequired
-        );
-        let nonce = &self.nonce;
+        let nonce = self
+            .nonce
+            .for_decryption()?
+            .try_into()
+            .map_err(|_| CryptoError::InvalidNonce)?;
         let tag = raw_tag.try_into().map_err(|_| CryptoError::InvalidTag)?;
         if out.as_ptr() != data.as_ptr() {
             out[..data.len()].copy_from_slice(data);
         }
         match &self.ctx {
-            AesGcmVariant::Aes128(x) => {
-                x.decrypt_inout_detached(nonce.into(), &self.ad, out.into(), tag)
-            }
-            AesGcmVariant::Aes256(x) => {
-                x.decrypt_inout_detached(nonce.into(), &self.ad, out.into(), tag)
-            }
+            AesGcmVariant::Aes128(x) => x.decrypt_inout_detached(nonce, &self.ad, out.into(), tag),
+            AesGcmVariant::Aes256(x) => x.decrypt_inout_detached(nonce, &self.ad, out.into(), tag),
         }
         .map_err(|_| CryptoError::InvalidTag)?;
         Ok(data.len())

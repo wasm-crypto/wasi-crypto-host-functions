@@ -11,6 +11,7 @@ mod xoodyak;
 
 use std::any::Any;
 use std::convert::TryFrom;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use self::aes_gcm::*;
@@ -26,6 +27,7 @@ use self::xoodyak::*;
 use crate::error::*;
 use crate::handles::*;
 use crate::options::*;
+use crate::rand::SecureRandom;
 
 #[derive(Clone, Debug, Default)]
 pub struct SymmetricOptionsInner {
@@ -41,6 +43,49 @@ pub struct SymmetricOptionsInner {
 #[derive(Clone, Debug, Default)]
 pub struct SymmetricOptions {
     inner: Arc<Mutex<SymmetricOptionsInner>>,
+}
+
+impl SymmetricOptions {
+    /// Returns the nonce, or picks a random one if it isn't set and is long enough for that to be safe.
+    fn nonce(&self, len: usize) -> Result<Nonce, CryptoError> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.nonce.is_none() && len >= 16 {
+            let mut raw = vec![0u8; len];
+            SecureRandom::new().fill(&mut raw)?;
+            inner.nonce = Some(raw);
+        }
+        let raw = inner.nonce.clone().ok_or(CryptoError::NonceRequired)?;
+        ensure!(raw.len() == len, CryptoError::InvalidNonce);
+        Ok(Nonce {
+            raw,
+            encrypted: Arc::default(),
+        })
+    }
+}
+
+/// A nonce that can only encrypt once, even if the state it belongs to is cloned.
+#[derive(Clone, Debug)]
+struct Nonce {
+    raw: Vec<u8>,
+    encrypted: Arc<AtomicBool>,
+}
+
+impl Nonce {
+    fn for_encryption(&self) -> Result<&[u8], CryptoError> {
+        ensure!(
+            !self.encrypted.swap(true, Ordering::Relaxed),
+            CryptoError::NonceRequired
+        );
+        Ok(&self.raw)
+    }
+
+    fn for_decryption(&self) -> Result<&[u8], CryptoError> {
+        ensure!(
+            !self.encrypted.load(Ordering::Relaxed),
+            CryptoError::NonceRequired
+        );
+        Ok(&self.raw)
+    }
 }
 
 impl OptionsLike for SymmetricOptions {

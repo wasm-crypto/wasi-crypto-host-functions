@@ -1,5 +1,4 @@
 use std::convert::TryInto;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::chacha20poly1305::aead::{AeadInOut, KeyInit};
 use ::chacha20poly1305::{ChaCha20Poly1305, XChaCha20Poly1305};
@@ -29,8 +28,7 @@ pub struct ChaChaPolySymmetricState {
     #[derivative(Debug = "ignore")]
     ctx: ChaChaPolyVariant,
     ad: Vec<u8>,
-    nonce: Vec<u8>,
-    encrypted: Arc<AtomicBool>, // shared with clones, so that the nonce is only used once
+    nonce: Nonce,
 }
 
 #[derive(Clone, Debug, Eq)]
@@ -124,15 +122,7 @@ impl ChaChaPolySymmetricState {
             _ => bail!(CryptoError::UnsupportedAlgorithm),
         };
         let options = options.unwrap_or_default();
-        let mut inner = options.inner.lock().unwrap();
-        if inner.nonce.is_none() && expected_nonce_len >= 16 {
-            let mut nonce = vec![0u8; expected_nonce_len];
-            SecureRandom::new().fill(&mut nonce)?;
-            inner.nonce = Some(nonce);
-        }
-        let nonce = inner.nonce.clone().ok_or(CryptoError::NonceRequired)?;
-        drop(inner);
-        ensure!(nonce.len() == expected_nonce_len, CryptoError::InvalidNonce);
+        let nonce = options.nonce(expected_nonce_len)?;
         let chapoly_impl = match alg {
             SymmetricAlgorithm::ChaCha20Poly1305 => ChaChaPolyVariant::ChaCha(
                 ChaCha20Poly1305::new_from_slice(key.as_raw()?)
@@ -151,7 +141,6 @@ impl ChaChaPolySymmetricState {
             ctx: chapoly_impl,
             ad: vec![],
             nonce,
-            encrypted: Arc::default(),
         };
         Ok(state)
     }
@@ -194,11 +183,7 @@ impl SymmetricStateLike for ChaChaPolySymmetricState {
         out: &mut [u8],
         data: &[u8],
     ) -> Result<SymmetricTag, CryptoError> {
-        ensure!(
-            !self.encrypted.swap(true, Ordering::Relaxed),
-            CryptoError::NonceRequired
-        );
-        let nonce = self.nonce.as_slice();
+        let nonce = self.nonce.for_encryption()?;
         let data_len = data.len();
         if out.len() != data_len {
             bail!(CryptoError::InvalidLength)
@@ -236,11 +221,7 @@ impl SymmetricStateLike for ChaChaPolySymmetricState {
         data: &[u8],
         raw_tag: &[u8],
     ) -> Result<usize, CryptoError> {
-        ensure!(
-            !self.encrypted.load(Ordering::Relaxed),
-            CryptoError::NonceRequired
-        );
-        let nonce = self.nonce.as_slice();
+        let nonce = self.nonce.for_decryption()?;
         let tag = raw_tag.try_into().map_err(|_| CryptoError::InvalidTag)?;
         if out.as_ptr() != data.as_ptr() {
             out[..data.len()].copy_from_slice(data);
