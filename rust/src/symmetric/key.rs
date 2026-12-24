@@ -1,5 +1,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use zeroize::Zeroizing;
+
 use super::*;
 use crate::array_output::*;
 use crate::version::*;
@@ -11,8 +13,6 @@ pub struct SymmetricKey {
 }
 
 pub trait SymmetricKeyBuilder {
-    fn generate(&self, options: Option<SymmetricOptions>) -> Result<SymmetricKey, CryptoError>;
-
     fn import(&self, raw: &[u8]) -> Result<SymmetricKey, CryptoError>;
 
     fn key_len(&self) -> Result<usize, CryptoError>;
@@ -66,10 +66,12 @@ impl SymmetricKey {
 
     fn generate(
         alg_str: &str,
-        options: Option<SymmetricOptions>,
+        _options: Option<SymmetricOptions>,
     ) -> Result<SymmetricKey, CryptoError> {
         let builder = Self::builder(alg_str)?;
-        builder.generate(options)
+        let mut raw = Zeroizing::new(vec![0u8; builder.key_len()?]);
+        SecureRandom::new().fill(&mut raw)?;
+        builder.import(&raw)
     }
 
     fn import(alg_str: &str, raw: &[u8]) -> Result<SymmetricKey, CryptoError> {

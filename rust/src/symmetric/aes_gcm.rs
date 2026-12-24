@@ -8,7 +8,6 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
 use super::*;
-use crate::rand::SecureRandom;
 
 pub const NONCE_LEN: usize = 12;
 pub const TAG_LEN: usize = 16;
@@ -84,13 +83,6 @@ impl AesGcmSymmetricKeyBuilder {
 }
 
 impl SymmetricKeyBuilder for AesGcmSymmetricKeyBuilder {
-    fn generate(&self, _options: Option<SymmetricOptions>) -> Result<SymmetricKey, CryptoError> {
-        let mut rng = SecureRandom::new();
-        let mut raw = vec![0u8; self.key_len()?];
-        rng.fill(&mut raw)?;
-        self.import(&raw)
-    }
-
     fn import(&self, raw: &[u8]) -> Result<SymmetricKey, CryptoError> {
         let key = AesGcmSymmetricKey::new(self.alg, raw)?;
         Ok(SymmetricKey::new(Box::new(key)))

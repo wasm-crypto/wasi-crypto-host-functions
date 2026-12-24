@@ -5,7 +5,6 @@ use zeroize::Zeroize;
 
 use super::state::*;
 use super::*;
-use crate::rand::SecureRandom;
 
 #[derive(Clone, Debug)]
 pub struct HkdfSymmetricState {
@@ -74,13 +73,6 @@ impl HkdfSymmetricKeyBuilder {
 }
 
 impl SymmetricKeyBuilder for HkdfSymmetricKeyBuilder {
-    fn generate(&self, _options: Option<SymmetricOptions>) -> Result<SymmetricKey, CryptoError> {
-        let mut rng = SecureRandom::new();
-        let mut raw = vec![0u8; self.key_len()?];
-        rng.fill(&mut raw)?;
-        self.import(&raw)
-    }
-
     fn import(&self, raw: &[u8]) -> Result<SymmetricKey, CryptoError> {
         let key = HkdfSymmetricKey::new(self.alg, raw)?;
         Ok(SymmetricKey::new(Box::new(key)))
