@@ -319,6 +319,29 @@ fn test_hkdf() {
 }
 
 #[test]
+fn test_size_limits() {
+    use crate::{CryptoCtx, Limits};
+
+    let alg = "HKDF-EXPAND/SHA-256";
+    let mut limits = Limits::new();
+    limits.set(alg, 4);
+    let ctx = CryptoCtx::new_with_limits(limits);
+    let key = ctx.symmetric_key_generate(alg, None).unwrap();
+    let state = ctx.symmetric_state_open(alg, Some(key), None).unwrap();
+
+    ctx.symmetric_state_absorb(state, &[0u8; 4]).unwrap();
+    assert!(matches!(
+        ctx.symmetric_state_absorb(state, &[0u8; 1]),
+        Err(CryptoError::Overflow)
+    ));
+    ctx.symmetric_state_squeeze(state, &mut [0u8; 4]).unwrap();
+    assert!(matches!(
+        ctx.symmetric_state_squeeze(state, &mut [0u8; 5]),
+        Err(CryptoError::Overflow)
+    ));
+}
+
+#[test]
 fn test_encryption() {
     use crate::{AlgorithmType, CryptoCtx};
 

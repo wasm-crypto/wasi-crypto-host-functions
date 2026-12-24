@@ -151,9 +151,8 @@ impl SymmetricStateLike for AesGcmSymmetricState {
         self.size_limit
     }
 
-    fn absorb_unchecked(&mut self, data: &[u8]) -> Result<(), CryptoError> {
-        self.ad.extend_from_slice(data);
-        Ok(())
+    fn buffer(&mut self) -> Option<&mut Vec<u8>> {
+        Some(&mut self.ad)
     }
 
     fn max_tag_len(&mut self) -> Result<usize, CryptoError> {

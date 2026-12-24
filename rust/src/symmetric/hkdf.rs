@@ -134,9 +134,8 @@ impl SymmetricStateLike for HkdfSymmetricState {
         self.size_limit
     }
 
-    fn absorb_unchecked(&mut self, data: &[u8]) -> Result<(), CryptoError> {
-        self.data.extend_from_slice(data);
-        Ok(())
+    fn buffer(&mut self) -> Option<&mut Vec<u8>> {
+        Some(&mut self.data)
     }
 
     fn squeeze_key(&mut self, alg_str: &str) -> Result<SymmetricKey, CryptoError> {

@@ -94,13 +94,22 @@ pub trait SymmetricStateLike: CloneState + Sync + Send {
 
     fn size_limit(&self) -> Option<usize>;
 
-    fn absorb_unchecked(&mut self, _data: &[u8]) -> Result<(), CryptoError> {
-        bail!(CryptoError::InvalidOperation)
+    /// Returns the absorbed data, for algorithms that have to keep it in memory.
+    fn buffer(&mut self) -> Option<&mut Vec<u8>> {
+        None
+    }
+
+    fn absorb_unchecked(&mut self, data: &[u8]) -> Result<(), CryptoError> {
+        let buffer = self.buffer().ok_or(CryptoError::InvalidOperation)?;
+        buffer.extend_from_slice(data);
+        Ok(())
     }
 
     fn absorb(&mut self, data: &[u8]) -> Result<(), CryptoError> {
+        let buffered_len = self.buffer().map_or(0, |buffer| buffer.len());
         ensure!(
-            self.size_limit().is_none_or(|l| data.len() <= l),
+            self.size_limit()
+                .is_none_or(|l| data.len() <= l.saturating_sub(buffered_len)),
             CryptoError::Overflow
         );
         self.absorb_unchecked(data)
@@ -306,7 +315,7 @@ impl CryptoCtx {
         data: &[u8],
     ) -> Result<(), CryptoError> {
         let symmetric_state = self.handles.symmetric_state.get(symmetric_state_handle)?;
-        symmetric_state.locked(|mut state| state.absorb_unchecked(data))
+        symmetric_state.locked(|mut state| state.absorb(data))
     }
 
     pub fn symmetric_state_squeeze(
@@ -315,7 +324,7 @@ impl CryptoCtx {
         out: &mut [u8],
     ) -> Result<(), CryptoError> {
         let symmetric_state = self.handles.symmetric_state.get(symmetric_state_handle)?;
-        symmetric_state.locked(|mut state| state.squeeze_unchecked(out))
+        symmetric_state.locked(|mut state| state.squeeze(out))
     }
 
     pub fn symmetric_state_squeeze_tag(
