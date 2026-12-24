@@ -59,6 +59,7 @@ impl SymmetricKey {
             SymmetricAlgorithm::ChaCha20Poly1305 | SymmetricAlgorithm::XChaCha20Poly1305 => {
                 ChaChaPolySymmetricKeyBuilder::new(alg)
             }
+            SymmetricAlgorithm::Aegis(..) => AegisSymmetricKeyBuilder::new(alg),
             _ => bail!(CryptoError::InvalidOperation),
         };
         Ok(builder)

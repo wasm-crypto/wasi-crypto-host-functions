@@ -68,6 +68,9 @@ impl SymmetricState {
             SymmetricAlgorithm::XChaCha20Poly1305 => SymmetricState::new(Box::new(
                 ChaChaPolySymmetricState::new(alg, key, options, size_limit)?,
             )),
+            SymmetricAlgorithm::Aegis(..) => SymmetricState::new(Box::new(
+                AegisSymmetricState::new(alg, key, options, size_limit)?,
+            )),
             SymmetricAlgorithm::Xoodyak128 | SymmetricAlgorithm::Xoodyak160 => SymmetricState::new(
                 Box::new(XoodyakSymmetricState::new(alg, key, options, size_limit)?),
             ),

@@ -1,3 +1,4 @@
+mod aegis;
 mod aes_gcm;
 mod chacha_poly;
 mod hkdf;
@@ -14,6 +15,7 @@ use std::convert::TryFrom;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use self::aegis::*;
 use self::aes_gcm::*;
 use self::chacha_poly::*;
 use self::hkdf::*;
@@ -171,6 +173,7 @@ pub enum SymmetricAlgorithm {
     Aes256Gcm,
     ChaCha20Poly1305,
     XChaCha20Poly1305,
+    Aegis(AegisVariant, usize), // tag length in bytes
     Xoodyak128,
     Xoodyak160,
 }
@@ -194,6 +197,18 @@ impl TryFrom<&str> for SymmetricAlgorithm {
             "AES-256-GCM" => Ok(SymmetricAlgorithm::Aes256Gcm),
             "CHACHA20-POLY1305" => Ok(SymmetricAlgorithm::ChaCha20Poly1305),
             "XCHACHA20-POLY1305" => Ok(SymmetricAlgorithm::XChaCha20Poly1305),
+            "AEGIS-128L" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis128L, 16)),
+            "AEGIS-128L-256" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis128L, 32)),
+            "AEGIS-128X2" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis128X2, 16)),
+            "AEGIS-128X2-256" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis128X2, 32)),
+            "AEGIS-128X4" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis128X4, 16)),
+            "AEGIS-128X4-256" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis128X4, 32)),
+            "AEGIS-256" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis256, 16)),
+            "AEGIS-256-256" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis256, 32)),
+            "AEGIS-256X2" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis256X2, 16)),
+            "AEGIS-256X2-256" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis256X2, 32)),
+            "AEGIS-256X4" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis256X4, 16)),
+            "AEGIS-256X4-256" => Ok(SymmetricAlgorithm::Aegis(AegisVariant::Aegis256X4, 32)),
             "XOODYAK-128" => Ok(SymmetricAlgorithm::Xoodyak128),
             "XOODYAK-160" => Ok(SymmetricAlgorithm::Xoodyak160),
             _ => bail!(CryptoError::UnsupportedAlgorithm),
@@ -371,6 +386,8 @@ fn test_encryption() {
         ("AES-256-GCM", 32, 12),
         ("CHACHA20-POLY1305", 32, 12),
         ("XCHACHA20-POLY1305", 32, 24),
+        ("AEGIS-128L", 16, 16),
+        ("AEGIS-256-256", 32, 32),
     ] {
         let nonce = vec![42u8; nonce_len];
         let options = ctx.options_open(AlgorithmType::Symmetric).unwrap();
@@ -428,7 +445,7 @@ fn test_encryption() {
             .unwrap();
         assert_eq!(msg, &decrypted);
 
-        for invalid_tag in [&[][..], &raw_tag[..15], &[0u8; 17]] {
+        for invalid_tag in [&[][..], &raw_tag[1..], &[&raw_tag[..], &[0]].concat()] {
             assert!(matches!(
                 ctx.symmetric_state_decrypt_detached(
                     open(),
@@ -447,30 +464,31 @@ fn test_encryption_generated_nonce() {
     use crate::{AlgorithmType, CryptoCtx};
 
     let ctx = CryptoCtx::new();
-    let alg = "XCHACHA20-POLY1305";
-    let key = ctx.symmetric_key_generate(alg, None).unwrap();
-    let options = ctx.options_open(AlgorithmType::Symmetric).unwrap();
-    let encrypt = |options| {
-        let state = ctx.symmetric_state_open(alg, Some(key), options).unwrap();
-        let mut ciphertext = [0u8; 20];
-        ctx.symmetric_state_encrypt(state, &mut ciphertext, b"test")
-            .unwrap();
-        let mut nonce = [0u8; 24];
-        ctx.symmetric_state_options_get(state, "nonce", &mut nonce)
-            .unwrap();
-        (nonce, ciphertext)
-    };
-    assert_ne!(encrypt(Some(options)).0, encrypt(Some(options)).0);
+    for (alg, nonce_len) in [("XCHACHA20-POLY1305", 24), ("AEGIS-128L", 16)] {
+        let key = ctx.symmetric_key_generate(alg, None).unwrap();
+        let options = ctx.options_open(AlgorithmType::Symmetric).unwrap();
+        let encrypt = |options| {
+            let state = ctx.symmetric_state_open(alg, Some(key), options).unwrap();
+            let mut ciphertext = [0u8; 20];
+            ctx.symmetric_state_encrypt(state, &mut ciphertext, b"test")
+                .unwrap();
+            let mut nonce = vec![0u8; nonce_len];
+            ctx.symmetric_state_options_get(state, "nonce", &mut nonce)
+                .unwrap();
+            (nonce, ciphertext)
+        };
+        assert_ne!(encrypt(Some(options)).0, encrypt(Some(options)).0);
 
-    let (nonce, ciphertext) = encrypt(None);
-    ctx.options_set(options, "nonce", &nonce).unwrap();
-    let state = ctx
-        .symmetric_state_open(alg, Some(key), Some(options))
-        .unwrap();
-    let mut decrypted = [0u8; 4];
-    ctx.symmetric_state_decrypt(state, &mut decrypted, &ciphertext)
-        .unwrap();
-    assert_eq!(&decrypted, b"test");
+        let (nonce, ciphertext) = encrypt(None);
+        ctx.options_set(options, "nonce", &nonce).unwrap();
+        let state = ctx
+            .symmetric_state_open(alg, Some(key), Some(options))
+            .unwrap();
+        let mut decrypted = [0u8; 4];
+        ctx.symmetric_state_decrypt(state, &mut decrypted, &ciphertext)
+            .unwrap();
+        assert_eq!(&decrypted, b"test");
+    }
 
     for alg in ["AES-256-GCM", "CHACHA20-POLY1305"] {
         let key = ctx.symmetric_key_generate(alg, None).unwrap();
@@ -478,6 +496,97 @@ fn test_encryption_generated_nonce() {
             ctx.symmetric_state_open(alg, Some(key), None),
             Err(CryptoError::NonceRequired)
         ));
+    }
+}
+
+#[test]
+fn test_encryption_aegis_rfc10032() {
+    use crate::{AlgorithmType, CryptoCtx};
+
+    let ctx = CryptoCtx::new();
+    for (alg, ciphertext, tag128, tag256) in [
+        (
+            "AEGIS-128L",
+            "79d94593d8c2119d7e8fd9b8fc77",
+            "5c04b3dba849b2701effbe32c7f0fab7",
+            "86f1b80bfb463aba711d15405d094baf4a55a15dbfec81a76f35ed0b9c8b04ac",
+        ),
+        (
+            "AEGIS-128X2",
+            "",
+            "63117dc57756e402819a82e13eca8379",
+            "b92c71fdbd358b8a4de70b27631ace90cffd9b9cfba82028412bac41b4f53759",
+        ),
+        (
+            "AEGIS-128X4",
+            "",
+            "5bef762d0947c00455b97bb3af30dfa3",
+            "a4b25437f4be93cfa856a2f27e4416b42cac79fd4698f2cdbe6af25673e10a68",
+        ),
+        (
+            "AEGIS-256",
+            "f373079ed84b2709faee37358458",
+            "c60b9c2d33ceb058f96e6dd03c215652",
+            "8c1cc703c81281bee3f6d9966e14948b4a175b2efbdc31e61a98b4465235c2d9",
+        ),
+        (
+            "AEGIS-256X2",
+            "",
+            "62cdbab084c83dacdb945bb446f049c8",
+            "25d7e799b49a80354c3f881ac2f1027f471a5d293052bd9997abd3ae84014bb7",
+        ),
+        (
+            "AEGIS-256X4",
+            "",
+            "3b7fee6cee7bf17888ad11ed2397beb4",
+            "6093a1a8aab20ec635dc1ca71745b01b5bec4fc444c9ffbebd710d4a34d20eaf",
+        ),
+    ] {
+        let (key, nonce, ad, msg) = if alg.contains('X') {
+            (
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+                "",
+                "",
+            )
+        } else {
+            (
+                "1001000000000000000000000000000000000000000000000000000000000000",
+                "1000020000000000000000000000000000000000000000000000000000000000",
+                "0001020304050607",
+                "000102030405060708090a0b0c0d",
+            )
+        };
+        let key_len = if alg.starts_with("AEGIS-128") { 16 } else { 32 };
+        let msg = hex_to_bytes(msg);
+        for (suffix, tag) in [("", tag128), ("-256", tag256)] {
+            let alg = &format!("{}{}", alg, suffix);
+            let key = ctx
+                .symmetric_key_import(alg, &hex_to_bytes(key)[..key_len])
+                .unwrap();
+            let options = ctx.options_open(AlgorithmType::Symmetric).unwrap();
+            ctx.options_set(options, "nonce", &hex_to_bytes(nonce)[..key_len])
+                .unwrap();
+            let open = || {
+                let state = ctx
+                    .symmetric_state_open(alg, Some(key), Some(options))
+                    .unwrap();
+                ctx.symmetric_state_absorb(state, &hex_to_bytes(ad))
+                    .unwrap();
+                state
+            };
+
+            let expected = hex_to_bytes(&[ciphertext, tag].concat());
+            let mut encrypted = vec![0u8; expected.len()];
+            ctx.symmetric_state_encrypt(open(), &mut encrypted, &msg)
+                .unwrap();
+            assert_eq!(encrypted, expected, "{}", alg);
+
+            let mut decrypted = vec![0u8; msg.len()];
+            ctx.symmetric_state_decrypt(open(), &mut decrypted, &encrypted)
+                .unwrap();
+            assert_eq!(decrypted, msg, "{}", alg);
+        }
     }
 }
 
