@@ -27,7 +27,7 @@ use crate::error::*;
 use crate::handles::*;
 use crate::options::*;
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SymmetricOptionsInner {
     context: Option<Vec<u8>>,
     salt: Option<Vec<u8>>,
@@ -35,7 +35,7 @@ pub struct SymmetricOptionsInner {
     memory_limit: Option<u64>,
     ops_limit: Option<u64>,
     parallelism: Option<u64>,
-    guest_buffer: Option<&'static mut [u8]>,
+    guest_buffer: Option<Arc<Mutex<&'static mut [u8]>>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -71,7 +71,7 @@ impl OptionsLike for SymmetricOptions {
             "buffer" => &mut inner.guest_buffer,
             _ => bail!(CryptoError::UnsupportedOption),
         };
-        *option = Some(guest_buffer);
+        *option = Some(Arc::new(Mutex::new(guest_buffer)));
         Ok(())
     }
 
@@ -319,10 +319,12 @@ fn test_encryption() {
         };
 
         let state = open();
+        ctx.options_set(options, "nonce", b"another nonce").unwrap();
         let mut observed_nonce = vec![0u8; nonce_len];
         ctx.symmetric_state_options_get(state, "nonce", &mut observed_nonce)
             .unwrap();
         assert_eq!(nonce, observed_nonce);
+        ctx.options_set(options, "nonce", &nonce).unwrap();
 
         let mut ciphertext_with_tag =
             vec![0u8; msg.len() + ctx.symmetric_state_max_tag_len(state).unwrap()];
@@ -358,6 +360,37 @@ fn test_encryption() {
             ));
         }
     }
+}
+
+#[test]
+fn test_encryption_generated_nonce() {
+    use crate::{AlgorithmType, CryptoCtx};
+
+    let ctx = CryptoCtx::new();
+    let alg = "XCHACHA20-POLY1305";
+    let key = ctx.symmetric_key_generate(alg, None).unwrap();
+    let options = ctx.options_open(AlgorithmType::Symmetric).unwrap();
+    let encrypt = |options| {
+        let state = ctx.symmetric_state_open(alg, Some(key), options).unwrap();
+        let mut ciphertext = [0u8; 20];
+        ctx.symmetric_state_encrypt(state, &mut ciphertext, b"test")
+            .unwrap();
+        let mut nonce = [0u8; 24];
+        ctx.symmetric_state_options_get(state, "nonce", &mut nonce)
+            .unwrap();
+        (nonce, ciphertext)
+    };
+    assert_ne!(encrypt(Some(options)).0, encrypt(Some(options)).0);
+
+    let (nonce, ciphertext) = encrypt(Some(options));
+    ctx.options_set(options, "nonce", &nonce).unwrap();
+    let state = ctx
+        .symmetric_state_open(alg, Some(key), Some(options))
+        .unwrap();
+    let mut decrypted = [0u8; 4];
+    ctx.symmetric_state_decrypt(state, &mut decrypted, &ciphertext)
+        .unwrap();
+    assert_eq!(&decrypted, b"test");
 }
 
 #[cfg(test)]

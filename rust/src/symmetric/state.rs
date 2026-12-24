@@ -39,6 +39,10 @@ impl SymmetricState {
             ensure!(key.alg() == alg, CryptoError::InvalidKey);
         }
         let size_limit = limits.0.get(alg_str).copied();
+        // Copy the options, or states opened with the same ones could share a nonce.
+        let options = options.map(|options| SymmetricOptions {
+            inner: Arc::new(Mutex::new(options.inner.lock().unwrap().clone())),
+        });
         let symmetric_state = match alg {
             SymmetricAlgorithm::HmacSha256 | SymmetricAlgorithm::HmacSha512 => SymmetricState::new(
                 Box::new(HmacSha2SymmetricState::new(alg, key, options, size_limit)?),
