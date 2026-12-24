@@ -249,6 +249,34 @@ fn test_signatures_ecdsa_k256() {
 }
 
 #[test]
+fn test_signatures_ecdsa_invalid_key_length() {
+    use crate::{AlgorithmType, CryptoCtx};
+
+    let ctx = CryptoCtx::new();
+    for (alg, key_len) in [
+        ("ECDSA_P256_SHA256", 32),
+        ("ECDSA_K256_SHA256", 32),
+        ("ECDSA_P384_SHA384", 48),
+    ] {
+        let import = |key_len| {
+            ctx.keypair_import(
+                AlgorithmType::Signatures,
+                alg,
+                &vec![1u8; key_len],
+                asymmetric_common::KeyPairEncoding::Raw,
+            )
+        };
+        import(key_len).unwrap();
+        for invalid_key_len in [0, key_len - 1, key_len + 1] {
+            assert!(matches!(
+                import(invalid_key_len),
+                Err(CryptoError::InvalidKey)
+            ));
+        }
+    }
+}
+
+#[test]
 fn test_signatures_rsa() {
     use crate::{AlgorithmType, CryptoCtx};
 

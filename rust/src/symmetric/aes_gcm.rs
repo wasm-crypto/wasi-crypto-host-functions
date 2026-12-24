@@ -1,4 +1,6 @@
-use ::aes_gcm::aead::{generic_array::GenericArray, AeadInPlace, KeyInit};
+use std::convert::TryInto;
+
+use ::aes_gcm::aead::{AeadInOut, KeyInit};
 use ::aes_gcm::{Aes128Gcm, Aes256Gcm, AesGcm};
 use byteorder::{ByteOrder, LittleEndian};
 use state::*;
@@ -123,12 +125,12 @@ impl AesGcmSymmetricState {
         let mut nonce = [0u8; NONCE_LEN];
         nonce.copy_from_slice(nonce_vec);
         let aes_gcm_impl = match alg {
-            SymmetricAlgorithm::Aes128Gcm => {
-                AesGcmVariant::Aes128(Aes128Gcm::new(GenericArray::from_slice(key.as_raw()?)))
-            }
-            SymmetricAlgorithm::Aes256Gcm => {
-                AesGcmVariant::Aes256(Aes256Gcm::new(GenericArray::from_slice(key.as_raw()?)))
-            }
+            SymmetricAlgorithm::Aes128Gcm => AesGcmVariant::Aes128(
+                Aes128Gcm::new_from_slice(key.as_raw()?).map_err(|_| CryptoError::InvalidKey)?,
+            ),
+            SymmetricAlgorithm::Aes256Gcm => AesGcmVariant::Aes256(
+                Aes256Gcm::new_from_slice(key.as_raw()?).map_err(|_| CryptoError::InvalidKey)?,
+            ),
             _ => bail!(CryptoError::UnsupportedAlgorithm),
         };
         let state = AesGcmSymmetricState {
@@ -187,10 +189,10 @@ impl SymmetricStateLike for AesGcmSymmetricState {
         }
         let raw_tag = match &self.ctx {
             AesGcmVariant::Aes128(x) => {
-                x.encrypt_in_place_detached(GenericArray::from_slice(nonce), &self.ad, out)
+                x.encrypt_inout_detached(nonce.into(), &self.ad, out.into())
             }
             AesGcmVariant::Aes256(x) => {
-                x.encrypt_in_place_detached(GenericArray::from_slice(nonce), &self.ad, out)
+                x.encrypt_inout_detached(nonce.into(), &self.ad, out.into())
             }
         }
         .map_err(|_| CryptoError::InternalError)?
@@ -212,22 +214,17 @@ impl SymmetricStateLike for AesGcmSymmetricState {
         raw_tag: &[u8],
     ) -> Result<usize, CryptoError> {
         let nonce = self.nonce.as_ref().ok_or(CryptoError::NonceRequired)?;
+        let tag = raw_tag.try_into().map_err(|_| CryptoError::InvalidTag)?;
         if out.as_ptr() != data.as_ptr() {
             out[..data.len()].copy_from_slice(data);
         }
         match &self.ctx {
-            AesGcmVariant::Aes128(x) => x.decrypt_in_place_detached(
-                GenericArray::from_slice(nonce),
-                &self.ad,
-                out,
-                GenericArray::from_slice(raw_tag),
-            ),
-            AesGcmVariant::Aes256(x) => x.decrypt_in_place_detached(
-                GenericArray::from_slice(nonce),
-                &self.ad,
-                out,
-                GenericArray::from_slice(raw_tag),
-            ),
+            AesGcmVariant::Aes128(x) => {
+                x.decrypt_inout_detached(nonce.into(), &self.ad, out.into(), tag)
+            }
+            AesGcmVariant::Aes256(x) => {
+                x.decrypt_inout_detached(nonce.into(), &self.ad, out.into(), tag)
+            }
         }
         .map_err(|_| CryptoError::InvalidTag)?;
         Ok(data.len())

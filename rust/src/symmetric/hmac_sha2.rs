@@ -1,5 +1,5 @@
 use ::sha2::{Sha256, Sha512};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 

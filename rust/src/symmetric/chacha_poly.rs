@@ -1,4 +1,6 @@
-use ::chacha20poly1305::aead::{generic_array::GenericArray, AeadInPlace, KeyInit};
+use std::convert::TryInto;
+
+use ::chacha20poly1305::aead::{AeadInOut, KeyInit};
 use ::chacha20poly1305::{ChaCha20Poly1305, XChaCha20Poly1305};
 use byteorder::{ByteOrder, LittleEndian};
 use state::*;
@@ -135,10 +137,12 @@ impl ChaChaPolySymmetricState {
         })?;
         let chapoly_impl = match alg {
             SymmetricAlgorithm::ChaCha20Poly1305 => ChaChaPolyVariant::ChaCha(
-                ChaCha20Poly1305::new(GenericArray::from_slice(key.as_raw()?)),
+                ChaCha20Poly1305::new_from_slice(key.as_raw()?)
+                    .map_err(|_| CryptoError::InvalidKey)?,
             ),
             SymmetricAlgorithm::XChaCha20Poly1305 => ChaChaPolyVariant::XChaCha(
-                XChaCha20Poly1305::new(GenericArray::from_slice(key.as_raw()?)),
+                XChaCha20Poly1305::new_from_slice(key.as_raw()?)
+                    .map_err(|_| CryptoError::InvalidKey)?,
             ),
             _ => bail!(CryptoError::UnsupportedAlgorithm),
         };
@@ -191,7 +195,7 @@ impl SymmetricStateLike for ChaChaPolySymmetricState {
         out: &mut [u8],
         data: &[u8],
     ) -> Result<SymmetricTag, CryptoError> {
-        let nonce = self.nonce.as_ref().ok_or(CryptoError::NonceRequired)?;
+        let nonce = self.nonce.as_deref().ok_or(CryptoError::NonceRequired)?;
         let data_len = data.len();
         if out.len() != data_len {
             bail!(CryptoError::InvalidLength)
@@ -201,12 +205,16 @@ impl SymmetricStateLike for ChaChaPolySymmetricState {
         }
 
         let raw_tag = match &self.ctx {
-            ChaChaPolyVariant::ChaCha(x) => {
-                x.encrypt_in_place_detached(GenericArray::from_slice(nonce), &self.ad, out)
-            }
-            ChaChaPolyVariant::XChaCha(x) => {
-                x.encrypt_in_place_detached(GenericArray::from_slice(nonce), &self.ad, out)
-            }
+            ChaChaPolyVariant::ChaCha(x) => x.encrypt_inout_detached(
+                nonce.try_into().map_err(|_| CryptoError::InvalidNonce)?,
+                &self.ad,
+                out.into(),
+            ),
+            ChaChaPolyVariant::XChaCha(x) => x.encrypt_inout_detached(
+                nonce.try_into().map_err(|_| CryptoError::InvalidNonce)?,
+                &self.ad,
+                out.into(),
+            ),
         }
         .map_err(|_| CryptoError::InternalError)?
         .to_vec();
@@ -226,22 +234,23 @@ impl SymmetricStateLike for ChaChaPolySymmetricState {
         data: &[u8],
         raw_tag: &[u8],
     ) -> Result<usize, CryptoError> {
-        let nonce = self.nonce.as_ref().ok_or(CryptoError::NonceRequired)?;
+        let nonce = self.nonce.as_deref().ok_or(CryptoError::NonceRequired)?;
+        let tag = raw_tag.try_into().map_err(|_| CryptoError::InvalidTag)?;
         if out.as_ptr() != data.as_ptr() {
             out[..data.len()].copy_from_slice(data);
         }
         match &self.ctx {
-            ChaChaPolyVariant::ChaCha(x) => x.decrypt_in_place_detached(
-                GenericArray::from_slice(nonce),
+            ChaChaPolyVariant::ChaCha(x) => x.decrypt_inout_detached(
+                nonce.try_into().map_err(|_| CryptoError::InvalidNonce)?,
                 &self.ad,
-                out,
-                GenericArray::from_slice(raw_tag),
+                out.into(),
+                tag,
             ),
-            ChaChaPolyVariant::XChaCha(x) => x.decrypt_in_place_detached(
-                GenericArray::from_slice(nonce),
+            ChaChaPolyVariant::XChaCha(x) => x.decrypt_inout_detached(
+                nonce.try_into().map_err(|_| CryptoError::InvalidNonce)?,
                 &self.ad,
-                out,
-                GenericArray::from_slice(raw_tag),
+                out.into(),
+                tag,
             ),
         }
         .map_err(|_| CryptoError::InvalidTag)?;

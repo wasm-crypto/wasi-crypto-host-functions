@@ -388,6 +388,47 @@ fn test_encryption() {
     assert_eq!(msg, &msg2[..]);
 }
 
+#[test]
+fn test_encryption_invalid_lengths() {
+    use crate::{AlgorithmType, CryptoCtx};
+
+    let ctx = CryptoCtx::new();
+    for (alg, key_len, nonce_len) in [
+        ("AES-128-GCM", 16, 12),
+        ("AES-256-GCM", 32, 12),
+        ("CHACHA20-POLY1305", 32, 12),
+        ("XCHACHA20-POLY1305", 32, 24),
+    ] {
+        let options = ctx.options_open(AlgorithmType::Symmetric).unwrap();
+        ctx.options_set(options, "nonce", &vec![0u8; nonce_len])
+            .unwrap();
+        let open = |key_len| {
+            let key = ctx.symmetric_key_import(alg, &vec![0u8; key_len]).unwrap();
+            ctx.symmetric_state_open(alg, Some(key), Some(options))
+        };
+
+        for invalid_key_len in [0, key_len - 1, key_len + 1] {
+            assert!(matches!(
+                open(invalid_key_len),
+                Err(CryptoError::InvalidKey)
+            ));
+        }
+
+        let state = open(key_len).unwrap();
+        for invalid_tag_len in [0, 15, 17] {
+            assert!(matches!(
+                ctx.symmetric_state_decrypt_detached(
+                    state,
+                    &mut [0u8; 4],
+                    b"test",
+                    &vec![0u8; invalid_tag_len]
+                ),
+                Err(CryptoError::InvalidTag)
+            ));
+        }
+    }
+}
+
 #[cfg(test)]
 fn tag_to_vec(ctx: &crate::CryptoCtx, symmetric_tag: Handle) -> Result<Vec<u8>, CryptoError> {
     let mut bytes = vec![0u8; ctx.symmetric_tag_len(symmetric_tag)?];

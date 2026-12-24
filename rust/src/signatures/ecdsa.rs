@@ -1,25 +1,19 @@
-use std::convert::TryFrom;
+use std::convert::{TryFrom, TryInto};
 use std::sync::Arc;
 
 use ::sha2::{Digest, Sha256, Sha384};
-use k256::ecdsa::{
-    self as ecdsa_k256, signature::DigestVerifier as _, signature::RandomizedDigestSigner as _,
-};
-use k256::elliptic_curve::sec1::ToEncodedPoint as _;
+use getrandom::SysRng;
+use k256::ecdsa as ecdsa_k256;
+use k256::ecdsa::signature::hazmat::{PrehashVerifier as _, RandomizedPrehashSigner as _};
+use k256::elliptic_curve::Generate as _;
 use k256::pkcs8::{
     DecodePrivateKey as _, DecodePublicKey as _, EncodePrivateKey as _, EncodePublicKey as _,
 };
-use p256::ecdsa::{
-    self as ecdsa_p256, signature::DigestVerifier as _, signature::RandomizedDigestSigner as _,
-};
-use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+use p256::ecdsa as ecdsa_p256;
 use p256::pkcs8::{
     DecodePrivateKey as _, DecodePublicKey as _, EncodePrivateKey as _, EncodePublicKey as _,
 };
-use p384::ecdsa::{
-    self as ecdsa_p384, signature::DigestVerifier as _, signature::RandomizedDigestSigner as _,
-};
-use p384::elliptic_curve::sec1::ToEncodedPoint as _;
+use p384::ecdsa as ecdsa_p384;
 use p384::pkcs8::{
     DecodePrivateKey as _, DecodePublicKey as _, EncodePrivateKey as _, EncodePublicKey as _,
 };
@@ -28,7 +22,6 @@ use super::signature::*;
 use super::*;
 use crate::asymmetric_common::*;
 use crate::error::*;
-use crate::rand::SecureRandom;
 
 #[derive(Debug, Clone)]
 pub struct EcdsaSignatureSecretKey {
@@ -53,18 +46,24 @@ impl EcdsaSignatureKeyPair {
     fn from_raw(alg: SignatureAlgorithm, raw: &[u8]) -> Result<Self, CryptoError> {
         let ctx = match alg {
             SignatureAlgorithm::ECDSA_P256_SHA256 => {
-                let ecdsa_sk = ecdsa_p256::SigningKey::from_bytes(raw.into())
-                    .map_err(|_| CryptoError::InvalidKey)?;
+                let ecdsa_sk = ecdsa_p256::SigningKey::from_bytes(
+                    raw.try_into().map_err(|_| CryptoError::InvalidKey)?,
+                )
+                .map_err(|_| CryptoError::InvalidKey)?;
                 EcdsaSigningKeyVariant::P256(ecdsa_sk)
             }
             SignatureAlgorithm::ECDSA_K256_SHA256 => {
-                let ecdsa_sk = ecdsa_k256::SigningKey::from_bytes(raw.into())
-                    .map_err(|_| CryptoError::InvalidKey)?;
+                let ecdsa_sk = ecdsa_k256::SigningKey::from_bytes(
+                    raw.try_into().map_err(|_| CryptoError::InvalidKey)?,
+                )
+                .map_err(|_| CryptoError::InvalidKey)?;
                 EcdsaSigningKeyVariant::K256(ecdsa_sk)
             }
             SignatureAlgorithm::ECDSA_P384_SHA384 => {
-                let ecdsa_sk = ecdsa_p384::SigningKey::from_bytes(raw.into())
-                    .map_err(|_| CryptoError::InvalidKey)?;
+                let ecdsa_sk = ecdsa_p384::SigningKey::from_bytes(
+                    raw.try_into().map_err(|_| CryptoError::InvalidKey)?,
+                )
+                .map_err(|_| CryptoError::InvalidKey)?;
                 EcdsaSigningKeyVariant::P384(ecdsa_sk)
             }
             _ => bail!(CryptoError::UnsupportedAlgorithm),
@@ -144,18 +143,20 @@ impl EcdsaSignatureKeyPair {
         alg: SignatureAlgorithm,
         _options: Option<SignatureOptions>,
     ) -> Result<Self, CryptoError> {
-        let mut rng = SecureRandom::new();
         match alg {
             SignatureAlgorithm::ECDSA_P256_SHA256 => {
-                let ecdsa_sk = ecdsa_p256::SigningKey::random(&mut rng);
+                let ecdsa_sk =
+                    ecdsa_p256::SigningKey::try_generate().map_err(|_| CryptoError::RNGError)?;
                 Self::from_raw(alg, ecdsa_sk.to_bytes().as_slice())
             }
             SignatureAlgorithm::ECDSA_K256_SHA256 => {
-                let ecdsa_sk = ecdsa_k256::SigningKey::random(&mut rng);
+                let ecdsa_sk =
+                    ecdsa_k256::SigningKey::try_generate().map_err(|_| CryptoError::RNGError)?;
                 Self::from_raw(alg, ecdsa_sk.to_bytes().as_slice())
             }
             SignatureAlgorithm::ECDSA_P384_SHA384 => {
-                let ecdsa_sk = ecdsa_p384::SigningKey::random(&mut rng);
+                let ecdsa_sk =
+                    ecdsa_p384::SigningKey::try_generate().map_err(|_| CryptoError::RNGError)?;
                 Self::from_raw(alg, ecdsa_sk.to_bytes().as_slice())
             }
             _ => bail!(CryptoError::UnsupportedAlgorithm),
@@ -266,7 +267,6 @@ impl SignatureStateLike for EcdsaSignatureState {
     }
 
     fn sign(&mut self) -> Result<Signature, CryptoError> {
-        let mut rng = SecureRandom::new();
         let encoded_signature = match self.kp.ctx.as_ref() {
             EcdsaSigningKeyVariant::P256(x) => {
                 let digest = match &self.h {
@@ -275,8 +275,9 @@ impl SignatureStateLike for EcdsaSignatureState {
                         bail!(CryptoError::UnsupportedAlgorithm)
                     }
                 };
-                let encoded_signature: ecdsa_p256::Signature =
-                    x.sign_digest_with_rng(&mut rng, digest);
+                let encoded_signature: ecdsa_p256::Signature = x
+                    .sign_prehash_with_rng(&mut SysRng, &digest.finalize())
+                    .map_err(|_| CryptoError::RNGError)?;
                 encoded_signature.to_vec()
             }
             EcdsaSigningKeyVariant::K256(x) => {
@@ -286,8 +287,9 @@ impl SignatureStateLike for EcdsaSignatureState {
                         bail!(CryptoError::UnsupportedAlgorithm)
                     }
                 };
-                let encoded_signature: ecdsa_k256::Signature =
-                    x.sign_digest_with_rng(&mut rng, digest);
+                let encoded_signature: ecdsa_k256::Signature = x
+                    .sign_prehash_with_rng(&mut SysRng, &digest.finalize())
+                    .map_err(|_| CryptoError::RNGError)?;
                 encoded_signature.to_vec()
             }
             EcdsaSigningKeyVariant::P384(x) => {
@@ -297,8 +299,9 @@ impl SignatureStateLike for EcdsaSignatureState {
                         bail!(CryptoError::UnsupportedAlgorithm)
                     }
                 };
-                let encoded_signature: ecdsa_p384::Signature =
-                    x.sign_digest_with_rng(&mut rng, digest);
+                let encoded_signature: ecdsa_p384::Signature = x
+                    .sign_prehash_with_rng(&mut SysRng, &digest.finalize())
+                    .map_err(|_| CryptoError::RNGError)?;
                 encoded_signature.to_vec()
             }
         };
@@ -352,7 +355,7 @@ impl SignatureVerificationStateLike for EcdsaSignatureVerificationState {
                         bail!(CryptoError::UnsupportedAlgorithm)
                     }
                 };
-                x.verify_digest(digest, &ecdsa_signature)
+                x.verify_prehash(&digest.finalize(), &ecdsa_signature)
             }
             EcdsaVerifyingKeyVariant::K256(x) => {
                 let ecdsa_signature = ecdsa_k256::Signature::try_from(signature.as_ref())
@@ -363,7 +366,7 @@ impl SignatureVerificationStateLike for EcdsaSignatureVerificationState {
                         bail!(CryptoError::UnsupportedAlgorithm)
                     }
                 };
-                x.verify_digest(digest, &ecdsa_signature)
+                x.verify_prehash(&digest.finalize(), &ecdsa_signature)
             }
             EcdsaVerifyingKeyVariant::P384(x) => {
                 let ecdsa_signature = ecdsa_p384::Signature::try_from(signature.as_ref())
@@ -374,7 +377,7 @@ impl SignatureVerificationStateLike for EcdsaSignatureVerificationState {
                         bail!(CryptoError::UnsupportedAlgorithm)
                     }
                 };
-                x.verify_digest(digest, &ecdsa_signature)
+                x.verify_prehash(&digest.finalize(), &ecdsa_signature)
             }
         }
         .map_err(|_| CryptoError::VerificationFailed)?;
@@ -487,9 +490,9 @@ impl EcdsaSignaturePublicKey {
 
     fn as_sec(&self, compress: bool) -> Result<Vec<u8>, CryptoError> {
         let raw = match self.ctx.as_ref() {
-            EcdsaVerifyingKeyVariant::P256(x) => x.to_encoded_point(compress).to_bytes().to_vec(),
-            EcdsaVerifyingKeyVariant::K256(x) => x.to_encoded_point(compress).to_bytes().to_vec(),
-            EcdsaVerifyingKeyVariant::P384(x) => x.to_encoded_point(compress).to_bytes().to_vec(),
+            EcdsaVerifyingKeyVariant::P256(x) => x.to_sec1_point(compress).to_bytes().to_vec(),
+            EcdsaVerifyingKeyVariant::K256(x) => x.to_sec1_point(compress).to_bytes().to_vec(),
+            EcdsaVerifyingKeyVariant::P384(x) => x.to_sec1_point(compress).to_bytes().to_vec(),
         };
         Ok(raw)
     }
