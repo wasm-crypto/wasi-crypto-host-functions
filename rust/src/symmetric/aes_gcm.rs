@@ -1,4 +1,5 @@
 use std::convert::TryInto;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::aes_gcm::aead::{AeadInOut, KeyInit};
 use ::aes_gcm::{Aes128Gcm, Aes256Gcm, AesGcm};
@@ -29,7 +30,8 @@ pub struct AesGcmSymmetricState {
     #[derivative(Debug = "ignore")]
     ctx: AesGcmVariant,
     ad: Vec<u8>,
-    nonce: Option<[u8; NONCE_LEN]>,
+    nonce: [u8; NONCE_LEN],
+    encrypted: Arc<AtomicBool>, // shared with clones, so that the nonce is only used once
 }
 
 #[derive(Clone, Debug, Eq)]
@@ -139,7 +141,8 @@ impl AesGcmSymmetricState {
             size_limit,
             ctx: aes_gcm_impl,
             ad: vec![],
-            nonce: Some(nonce),
+            nonce,
+            encrypted: Arc::default(),
         };
         Ok(state)
     }
@@ -183,7 +186,11 @@ impl SymmetricStateLike for AesGcmSymmetricState {
         out: &mut [u8],
         data: &[u8],
     ) -> Result<SymmetricTag, CryptoError> {
-        let nonce = self.nonce.as_ref().ok_or(CryptoError::NonceRequired)?;
+        ensure!(
+            !self.encrypted.swap(true, Ordering::Relaxed),
+            CryptoError::NonceRequired
+        );
+        let nonce = &self.nonce;
         if out.as_ptr() != data.as_ptr() {
             out.copy_from_slice(data);
         }
@@ -198,7 +205,6 @@ impl SymmetricStateLike for AesGcmSymmetricState {
         .map_err(|_| CryptoError::InternalError)?
         .to_vec();
 
-        self.nonce = None;
         Ok(SymmetricTag::new(self.alg, raw_tag))
     }
 
@@ -213,7 +219,11 @@ impl SymmetricStateLike for AesGcmSymmetricState {
         data: &[u8],
         raw_tag: &[u8],
     ) -> Result<usize, CryptoError> {
-        let nonce = self.nonce.as_ref().ok_or(CryptoError::NonceRequired)?;
+        ensure!(
+            !self.encrypted.load(Ordering::Relaxed),
+            CryptoError::NonceRequired
+        );
+        let nonce = &self.nonce;
         let tag = raw_tag.try_into().map_err(|_| CryptoError::InvalidTag)?;
         if out.as_ptr() != data.as_ptr() {
             out[..data.len()].copy_from_slice(data);

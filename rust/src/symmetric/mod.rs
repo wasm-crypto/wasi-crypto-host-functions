@@ -204,16 +204,18 @@ fn test_hash() {
 
     let state_handle = ctx.symmetric_state_open("SHA-256", None, None).unwrap();
     ctx.symmetric_state_absorb(state_handle, b"data").unwrap();
-    ctx.symmetric_state_absorb(state_handle, b"more_data")
-        .unwrap();
-    let mut out = [0u8; 32];
-    ctx.symmetric_state_squeeze(state_handle, &mut out).unwrap();
+    let clone_handle = ctx.symmetric_state_clone(state_handle).unwrap();
     let expected = [
         19, 196, 14, 236, 34, 84, 26, 21, 94, 23, 32, 16, 199, 253, 110, 246, 84, 228, 225, 56,
         160, 194, 9, 35, 249, 169, 16, 98, 162, 127, 87, 182,
     ];
-    assert_eq!(out, expected);
-    ctx.symmetric_state_close(state_handle).unwrap();
+    for handle in [state_handle, clone_handle] {
+        ctx.symmetric_state_absorb(handle, b"more_data").unwrap();
+        let mut out = [0u8; 32];
+        ctx.symmetric_state_squeeze(handle, &mut out).unwrap();
+        assert_eq!(out, expected);
+        ctx.symmetric_state_close(handle).unwrap();
+    }
 }
 
 #[test]
@@ -315,9 +317,16 @@ fn test_encryption() {
 
         let mut ciphertext_with_tag =
             vec![0u8; msg.len() + ctx.symmetric_state_max_tag_len(state).unwrap()];
+        let clone = ctx.symmetric_state_clone(state).unwrap();
         ctx.symmetric_state_encrypt(state, &mut ciphertext_with_tag, msg)
             .unwrap();
-        ctx.symmetric_state_close(state).unwrap();
+        for state in [state, clone] {
+            assert!(matches!(
+                ctx.symmetric_state_encrypt(state, &mut ciphertext_with_tag, msg),
+                Err(CryptoError::NonceRequired)
+            ));
+            ctx.symmetric_state_close(state).unwrap();
+        }
 
         let mut decrypted = [0u8; 4];
         ctx.symmetric_state_decrypt(open(), &mut decrypted, &ciphertext_with_tag)

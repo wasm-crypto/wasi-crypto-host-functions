@@ -1,4 +1,5 @@
 use std::convert::TryInto;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::chacha20poly1305::aead::{AeadInOut, KeyInit};
 use ::chacha20poly1305::{ChaCha20Poly1305, XChaCha20Poly1305};
@@ -28,7 +29,8 @@ pub struct ChaChaPolySymmetricState {
     #[derivative(Debug = "ignore")]
     ctx: ChaChaPolyVariant,
     ad: Vec<u8>,
-    nonce: Option<Vec<u8>>,
+    nonce: Vec<u8>,
+    encrypted: Arc<AtomicBool>, // shared with clones, so that the nonce is only used once
 }
 
 #[derive(Clone, Debug, Eq)]
@@ -148,7 +150,8 @@ impl ChaChaPolySymmetricState {
             size_limit: size_limits,
             ctx: chapoly_impl,
             ad: vec![],
-            nonce: Some(nonce),
+            nonce,
+            encrypted: Arc::default(),
         };
         Ok(state)
     }
@@ -191,7 +194,11 @@ impl SymmetricStateLike for ChaChaPolySymmetricState {
         out: &mut [u8],
         data: &[u8],
     ) -> Result<SymmetricTag, CryptoError> {
-        let nonce = self.nonce.as_deref().ok_or(CryptoError::NonceRequired)?;
+        ensure!(
+            !self.encrypted.swap(true, Ordering::Relaxed),
+            CryptoError::NonceRequired
+        );
+        let nonce = self.nonce.as_slice();
         let data_len = data.len();
         if out.len() != data_len {
             bail!(CryptoError::InvalidLength)
@@ -215,7 +222,6 @@ impl SymmetricStateLike for ChaChaPolySymmetricState {
         .map_err(|_| CryptoError::InternalError)?
         .to_vec();
 
-        self.nonce = None;
         Ok(SymmetricTag::new(self.alg, raw_tag))
     }
 
@@ -230,7 +236,11 @@ impl SymmetricStateLike for ChaChaPolySymmetricState {
         data: &[u8],
         raw_tag: &[u8],
     ) -> Result<usize, CryptoError> {
-        let nonce = self.nonce.as_deref().ok_or(CryptoError::NonceRequired)?;
+        ensure!(
+            !self.encrypted.load(Ordering::Relaxed),
+            CryptoError::NonceRequired
+        );
+        let nonce = self.nonce.as_slice();
         let tag = raw_tag.try_into().map_err(|_| CryptoError::InvalidTag)?;
         if out.as_ptr() != data.as_ptr() {
             out[..data.len()].copy_from_slice(data);

@@ -77,7 +77,17 @@ impl SymmetricState {
     }
 }
 
-pub trait SymmetricStateLike: Sync + Send {
+pub trait CloneState {
+    fn clone_state(&self) -> Box<dyn SymmetricStateLike>;
+}
+
+impl<T: SymmetricStateLike + Clone + 'static> CloneState for T {
+    fn clone_state(&self) -> Box<dyn SymmetricStateLike> {
+        Box::new(self.clone())
+    }
+}
+
+pub trait SymmetricStateLike: CloneState + Sync + Send {
     fn alg(&self) -> SymmetricAlgorithm;
     fn options_get(&self, name: &str) -> Result<Vec<u8>, CryptoError>;
     fn options_get_u64(&self, name: &str) -> Result<u64, CryptoError>;
@@ -273,12 +283,16 @@ impl CryptoCtx {
         self.handles.symmetric_state.close(symmetric_state_handle)
     }
 
+    /// Returns an independent copy of a state.
+    ///
+    /// If the algorithm requires a nonce, even an automatically generated one, the copies share it: once one of them has encrypted, the others return `NonceRequired`.
+    /// If it doesn't, absorb something different into each copy before encrypting, or they will use the same keystream.
     pub fn symmetric_state_clone(
         &self,
         symmetric_state_handle: Handle,
     ) -> Result<Handle, CryptoError> {
         let symmetric_state = self.handles.symmetric_state.get(symmetric_state_handle)?;
-        let symmetric_state = symmetric_state.clone();
+        let symmetric_state = SymmetricState::new(symmetric_state.inner().clone_state());
         let handle = self.handles.symmetric_state.register(symmetric_state)?;
         Ok(handle)
     }
