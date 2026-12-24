@@ -105,22 +105,29 @@ impl SignatureLike for EddsaSignature {
 pub struct EddsaSignatureState {
     pub kp: EddsaSignatureKeyPair,
     pub st: ed25519_compact::SigningState,
+    signed: bool,
 }
 
 impl EddsaSignatureState {
     pub fn new(kp: EddsaSignatureKeyPair) -> Self {
         let st = kp.ctx.sk.sign_incremental(Default::default());
-        EddsaSignatureState { kp, st }
+        EddsaSignatureState {
+            kp,
+            st,
+            signed: false,
+        }
     }
 }
 
 impl SignatureStateLike for EddsaSignatureState {
     fn update(&mut self, input: &[u8]) -> Result<(), CryptoError> {
+        ensure!(!self.signed, CryptoError::UnsupportedFeature);
         self.st.absorb(input);
         Ok(())
     }
 
     fn sign(&mut self) -> Result<Signature, CryptoError> {
+        self.signed = true;
         let signature_u8 = self.st.sign().to_vec();
         let signature = EddsaSignature::new(signature_u8);
         Ok(Signature::new(self.kp.alg, Box::new(signature)))

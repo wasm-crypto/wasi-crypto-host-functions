@@ -206,35 +206,6 @@ fn test_signatures_ecdsa() {
 }
 
 #[test]
-fn test_signatures_eddsa() {
-    use crate::{AlgorithmType, CryptoCtx};
-
-    let ctx = CryptoCtx::new();
-
-    let kp_handle = ctx
-        .keypair_generate(AlgorithmType::Signatures, "Ed25519", None)
-        .unwrap();
-    let pk_handle = ctx.keypair_publickey(kp_handle).unwrap();
-
-    let state_handle = ctx.signature_state_open(kp_handle).unwrap();
-    ctx.signature_state_update(state_handle, b"test").unwrap();
-    let signature_handle = ctx.signature_state_sign(state_handle).unwrap();
-
-    let verification_state_handle = ctx.signature_verification_state_open(pk_handle).unwrap();
-    ctx.signature_verification_state_update(verification_state_handle, b"test")
-        .unwrap();
-    ctx.signature_verification_state_verify(verification_state_handle, signature_handle)
-        .unwrap();
-
-    ctx.signature_verification_state_close(verification_state_handle)
-        .unwrap();
-    ctx.signature_state_close(state_handle).unwrap();
-    ctx.keypair_close(kp_handle).unwrap();
-    ctx.publickey_close(pk_handle).unwrap();
-    ctx.signature_close(signature_handle).unwrap();
-}
-
-#[test]
 fn test_signatures_ecdsa_k256() {
     use crate::{AlgorithmType, CryptoCtx};
     use signature::SignatureEncoding;
@@ -397,6 +368,46 @@ fn test_signatures_options() {
         ctx.signature_verification_state_open_with_options(pk, symmetric_options),
         Err(CryptoError::InvalidHandle)
     ));
+}
+
+#[test]
+fn test_signatures_update_after_sign() {
+    use crate::{AlgorithmType, CryptoCtx};
+
+    let ctx = CryptoCtx::new();
+    for alg in [
+        "Ed25519",
+        "ECDSA_P256_SHA256",
+        "ECDSA_K256_SHA256",
+        "ECDSA_P384_SHA384",
+        "RSA_PSS_2048_SHA256",
+    ] {
+        let kp = ctx
+            .keypair_generate(AlgorithmType::Signatures, alg, None)
+            .unwrap();
+        let pk = ctx.keypair_publickey(kp).unwrap();
+        let state = ctx.signature_state_open(kp).unwrap();
+        let sign_and_verify = |msg: &[u8]| {
+            let signature = ctx.signature_state_sign(state).unwrap();
+            let verification_state = ctx.signature_verification_state_open(pk).unwrap();
+            ctx.signature_verification_state_update(verification_state, msg)
+                .unwrap();
+            ctx.signature_verification_state_verify(verification_state, signature)
+                .unwrap();
+        };
+
+        ctx.signature_state_update(state, b"test").unwrap();
+        sign_and_verify(b"test");
+
+        let updated = ctx.signature_state_update(state, b" more");
+        if alg == "Ed25519" {
+            assert!(matches!(updated, Err(CryptoError::UnsupportedFeature)));
+            sign_and_verify(b"test");
+        } else {
+            updated.unwrap();
+            sign_and_verify(b"test more");
+        }
+    }
 }
 
 #[test]
