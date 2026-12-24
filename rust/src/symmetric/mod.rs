@@ -335,11 +335,8 @@ fn test_encryption() {
         ctx.options_set(options, "nonce", &nonce).unwrap();
 
         for invalid_len in [0, key_len - 1, key_len + 1] {
-            let key = ctx
-                .symmetric_key_import(alg, &vec![0u8; invalid_len])
-                .unwrap();
             assert!(matches!(
-                ctx.symmetric_state_open(alg, Some(key), Some(options)),
+                ctx.symmetric_key_import(alg, &vec![0u8; invalid_len]),
                 Err(CryptoError::InvalidKey)
             ));
         }
@@ -459,6 +456,12 @@ fn test_session() {
     let mut msg2 = vec![0u8; msg.len()];
     let mut squeezed = [0u8; 32];
     let mut squeezed_2 = [0u8; 32];
+    for invalid_len in [0, 15, 17] {
+        assert!(matches!(
+            ctx.symmetric_key_import("XOODYAK-128", &vec![0u8; invalid_len]),
+            Err(CryptoError::InvalidKey)
+        ));
+    }
     let key_handle = ctx.symmetric_key_generate("XOODYAK-128", None).unwrap();
 
     let symmetric_state = ctx

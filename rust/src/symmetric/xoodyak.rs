@@ -66,6 +66,7 @@ impl XoodyakSymmetricKeyBuilder {
 
 impl SymmetricKeyBuilder for XoodyakSymmetricKeyBuilder {
     fn import(&self, raw: &[u8]) -> Result<SymmetricKey, CryptoError> {
+        ensure!(raw.len() == self.key_len()?, CryptoError::InvalidKey);
         let key = XoodyakSymmetricKey::new(self.alg, raw)?;
         Ok(SymmetricKey::new(Box::new(key)))
     }

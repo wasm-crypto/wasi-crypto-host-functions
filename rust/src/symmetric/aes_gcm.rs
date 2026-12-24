@@ -84,6 +84,7 @@ impl AesGcmSymmetricKeyBuilder {
 
 impl SymmetricKeyBuilder for AesGcmSymmetricKeyBuilder {
     fn import(&self, raw: &[u8]) -> Result<SymmetricKey, CryptoError> {
+        ensure!(raw.len() == self.key_len()?, CryptoError::InvalidKey);
         let key = AesGcmSymmetricKey::new(self.alg, raw)?;
         Ok(SymmetricKey::new(Box::new(key)))
     }
