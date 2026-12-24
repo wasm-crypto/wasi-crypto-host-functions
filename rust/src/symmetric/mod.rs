@@ -320,11 +320,12 @@ fn test_hkdf() {
 
 #[test]
 fn test_size_limits() {
-    use crate::{CryptoCtx, Limits};
+    use crate::{AlgorithmType, CryptoCtx, Limits};
 
     let alg = "HKDF-EXPAND/SHA-256";
     let mut limits = Limits::new();
     limits.set(alg, 4);
+    limits.set("AES-128-GCM", 4);
     let ctx = CryptoCtx::new_with_limits(limits);
     let key = ctx.symmetric_key_generate(alg, None).unwrap();
     let state = ctx
@@ -341,6 +342,22 @@ fn test_size_limits() {
         ctx.symmetric_state_squeeze(state, &mut [0u8; 5]),
         Err(CryptoError::Overflow)
     ));
+
+    let key = ctx.symmetric_key_generate("AES-128-GCM", None).unwrap();
+    let options = ctx.options_open(AlgorithmType::Symmetric).unwrap();
+    ctx.options_set(options, "nonce", &[0u8; 12]).unwrap();
+    let open = || {
+        let state = ctx
+            .symmetric_state_open("AES-128-GCM", Some(key), Some(options))
+            .unwrap();
+        ctx.symmetric_state_absorb(state, &[0u8; 4]).unwrap();
+        state
+    };
+    let mut ciphertext = [0u8; 20];
+    ctx.symmetric_state_encrypt(open(), &mut ciphertext, b"test")
+        .unwrap();
+    ctx.symmetric_state_decrypt(open(), &mut [0u8; 4], &ciphertext)
+        .unwrap();
 }
 
 #[test]

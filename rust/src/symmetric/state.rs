@@ -197,7 +197,7 @@ pub trait SymmetricStateLike: CloneState + Sync + Send {
             CryptoError::Overflow
         );
         ensure!(
-            self.size_limit().is_none_or(|l| data.len() <= l),
+            self.size_limit().is_none_or(|l| out.len() <= l),
             CryptoError::Overflow
         );
         match self.decrypt_unchecked(out, data) {
