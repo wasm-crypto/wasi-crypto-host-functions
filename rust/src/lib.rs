@@ -62,19 +62,19 @@ pub enum AlgorithmType {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Limits(HashMap<&'static str, usize>);
+pub struct Limits(HashMap<String, usize>);
 
 impl Limits {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn set(&mut self, algorithm: &'static str, limit: usize) {
-        self.0.insert(algorithm, limit);
+    pub fn set(&mut self, algorithm: &str, limit: usize) {
+        self.0.insert(algorithm.to_uppercase(), limit);
     }
 
-    pub fn get(&self, algorithm: &'static str) -> Option<usize> {
-        self.0.get(algorithm).copied()
+    pub fn get(&self, algorithm: &str) -> Option<usize> {
+        self.0.get(&algorithm.to_uppercase()).copied()
     }
 }
 

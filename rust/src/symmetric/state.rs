@@ -38,7 +38,7 @@ impl SymmetricState {
         if let Some(ref key) = key {
             ensure!(key.alg() == alg, CryptoError::InvalidKey);
         }
-        let size_limit = limits.0.get(alg_str).copied();
+        let size_limit = limits.get(alg_str);
         // Copy the options, or states opened with the same ones could share a nonce.
         let options = options.map(|options| SymmetricOptions {
             inner: Arc::new(Mutex::new(options.inner.lock().unwrap().clone())),
