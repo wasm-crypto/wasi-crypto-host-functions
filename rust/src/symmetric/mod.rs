@@ -285,143 +285,74 @@ fn test_hkdf() {
 }
 
 #[test]
-fn test_encryption_chacha20poly1305() {
-    use crate::{AlgorithmType, CryptoCtx};
-
-    let ctx = CryptoCtx::new();
-
-    let msg = b"test";
-    let nonce = [42u8; 12];
-    let key_handle = ctx
-        .symmetric_key_generate("CHACHA20-POLY1305", None)
-        .unwrap();
-    assert_eq!(symmetric_key_to_vec(&ctx, key_handle).unwrap().len(), 32);
-
-    let options_handle = ctx.options_open(AlgorithmType::Symmetric).unwrap();
-    ctx.options_set(options_handle, "nonce", &nonce).unwrap();
-
-    let symmetric_state = ctx
-        .symmetric_state_open("CHACHA20-POLY1305", Some(key_handle), Some(options_handle))
-        .unwrap();
-    let mut ciphertext_with_tag =
-        vec![0u8; msg.len() + ctx.symmetric_state_max_tag_len(symmetric_state).unwrap()];
-    ctx.symmetric_state_encrypt(symmetric_state, &mut ciphertext_with_tag, msg)
-        .unwrap();
-    ctx.symmetric_state_close(symmetric_state).unwrap();
-
-    let symmetric_state = ctx
-        .symmetric_state_open("CHACHA20-POLY1305", Some(key_handle), Some(options_handle))
-        .unwrap();
-    let mut msg2 = vec![0u8; msg.len()];
-    ctx.symmetric_state_decrypt(symmetric_state, &mut msg2, &ciphertext_with_tag)
-        .unwrap();
-    ctx.symmetric_state_close(symmetric_state).unwrap();
-    assert_eq!(msg, &msg2[..]);
-}
-
-#[cfg(test)]
-fn symmetric_key_to_vec(
-    ctx: &crate::CryptoCtx,
-    key_handle: Handle,
-) -> Result<Vec<u8>, CryptoError> {
-    let array_output = ctx.symmetric_key_export(key_handle)?;
-    let len = ctx.array_output_len(array_output)?;
-    let mut bytes = vec![0u8; len];
-    ctx.array_output_pull(array_output, &mut bytes)?;
-    Ok(bytes)
-}
-
-#[test]
 fn test_encryption() {
     use crate::{AlgorithmType, CryptoCtx};
 
     let ctx = CryptoCtx::new();
-
     let msg = b"test";
-    let nonce = [42u8; 12];
-    let key_handle = ctx.symmetric_key_generate("AES-256-GCM", None).unwrap();
-
-    let options_handle = ctx.options_open(AlgorithmType::Symmetric).unwrap();
-    ctx.options_set(options_handle, "nonce", &nonce).unwrap();
-
-    let symmetric_state = ctx
-        .symmetric_state_open("AES-256-GCM", Some(key_handle), Some(options_handle))
-        .unwrap();
-    let mut observed_nonce = [0u8; 12];
-    ctx.symmetric_state_options_get(symmetric_state, "nonce", &mut observed_nonce)
-        .unwrap();
-    assert_eq!(&nonce, &observed_nonce);
-
-    let mut ciphertext_with_tag =
-        vec![0u8; msg.len() + ctx.symmetric_state_max_tag_len(symmetric_state).unwrap()];
-    ctx.symmetric_state_encrypt(symmetric_state, &mut ciphertext_with_tag, msg)
-        .unwrap();
-    ctx.symmetric_state_close(symmetric_state).unwrap();
-
-    let symmetric_state = ctx
-        .symmetric_state_open("AES-256-GCM", Some(key_handle), Some(options_handle))
-        .unwrap();
-    let mut msg2 = vec![0u8; msg.len()];
-    ctx.symmetric_state_decrypt(symmetric_state, &mut msg2, &ciphertext_with_tag)
-        .unwrap();
-    ctx.symmetric_state_close(symmetric_state).unwrap();
-    assert_eq!(msg, &msg2[..]);
-
-    let symmetric_state = ctx
-        .symmetric_state_open("AES-256-GCM", Some(key_handle), Some(options_handle))
-        .unwrap();
-    let mut ciphertext = vec![0u8; msg.len()];
-    let tag_handle = ctx
-        .symmetric_state_encrypt_detached(symmetric_state, &mut ciphertext, msg)
-        .unwrap();
-    ctx.symmetric_state_close(symmetric_state).unwrap();
-
-    let raw_tag = tag_to_vec(&ctx, tag_handle).unwrap();
-
-    let symmetric_state = ctx
-        .symmetric_state_open("AES-256-GCM", Some(key_handle), Some(options_handle))
-        .unwrap();
-    let mut msg2 = vec![0u8; msg.len()];
-    ctx.symmetric_state_decrypt_detached(symmetric_state, &mut msg2, &ciphertext, &raw_tag)
-        .unwrap();
-    ctx.symmetric_state_close(symmetric_state).unwrap();
-    assert_eq!(msg, &msg2[..]);
-}
-
-#[test]
-fn test_encryption_invalid_lengths() {
-    use crate::{AlgorithmType, CryptoCtx};
-
-    let ctx = CryptoCtx::new();
     for (alg, key_len, nonce_len) in [
         ("AES-128-GCM", 16, 12),
         ("AES-256-GCM", 32, 12),
         ("CHACHA20-POLY1305", 32, 12),
         ("XCHACHA20-POLY1305", 32, 24),
     ] {
+        let nonce = vec![42u8; nonce_len];
         let options = ctx.options_open(AlgorithmType::Symmetric).unwrap();
-        ctx.options_set(options, "nonce", &vec![0u8; nonce_len])
-            .unwrap();
-        let open = |key_len| {
-            let key = ctx.symmetric_key_import(alg, &vec![0u8; key_len]).unwrap();
-            ctx.symmetric_state_open(alg, Some(key), Some(options))
-        };
+        ctx.options_set(options, "nonce", &nonce).unwrap();
 
-        for invalid_key_len in [0, key_len - 1, key_len + 1] {
+        for invalid_len in [0, key_len - 1, key_len + 1] {
+            let key = ctx
+                .symmetric_key_import(alg, &vec![0u8; invalid_len])
+                .unwrap();
             assert!(matches!(
-                open(invalid_key_len),
+                ctx.symmetric_state_open(alg, Some(key), Some(options)),
                 Err(CryptoError::InvalidKey)
             ));
         }
 
-        let state = open(key_len).unwrap();
-        for invalid_tag_len in [0, 15, 17] {
+        let key = ctx.symmetric_key_generate(alg, None).unwrap();
+        let exported_key = ctx.symmetric_key_export(key).unwrap();
+        assert_eq!(ctx.array_output_len(exported_key).unwrap(), key_len);
+        let open = || {
+            ctx.symmetric_state_open(alg, Some(key), Some(options))
+                .unwrap()
+        };
+
+        let state = open();
+        let mut observed_nonce = vec![0u8; nonce_len];
+        ctx.symmetric_state_options_get(state, "nonce", &mut observed_nonce)
+            .unwrap();
+        assert_eq!(nonce, observed_nonce);
+
+        let mut ciphertext_with_tag =
+            vec![0u8; msg.len() + ctx.symmetric_state_max_tag_len(state).unwrap()];
+        ctx.symmetric_state_encrypt(state, &mut ciphertext_with_tag, msg)
+            .unwrap();
+        ctx.symmetric_state_close(state).unwrap();
+
+        let mut decrypted = [0u8; 4];
+        ctx.symmetric_state_decrypt(open(), &mut decrypted, &ciphertext_with_tag)
+            .unwrap();
+        assert_eq!(msg, &decrypted);
+
+        let mut ciphertext = [0u8; 4];
+        let tag = ctx
+            .symmetric_state_encrypt_detached(open(), &mut ciphertext, msg)
+            .unwrap();
+        let raw_tag = tag_to_vec(&ctx, tag).unwrap();
+
+        let mut decrypted = [0u8; 4];
+        ctx.symmetric_state_decrypt_detached(open(), &mut decrypted, &ciphertext, &raw_tag)
+            .unwrap();
+        assert_eq!(msg, &decrypted);
+
+        for invalid_tag in [&[][..], &raw_tag[..15], &[0u8; 17]] {
             assert!(matches!(
                 ctx.symmetric_state_decrypt_detached(
-                    state,
-                    &mut [0u8; 4],
-                    b"test",
-                    &vec![0u8; invalid_tag_len]
+                    open(),
+                    &mut decrypted,
+                    &ciphertext,
+                    invalid_tag
                 ),
                 Err(CryptoError::InvalidTag)
             ));
