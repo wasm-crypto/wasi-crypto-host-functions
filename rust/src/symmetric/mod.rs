@@ -11,7 +11,7 @@ mod xoodyak;
 
 use std::any::Any;
 use std::convert::TryFrom;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use self::aes_gcm::*;
 use self::chacha_poly::*;
@@ -41,19 +41,6 @@ pub struct SymmetricOptionsInner {
 #[derive(Clone, Debug, Default)]
 pub struct SymmetricOptions {
     inner: Arc<Mutex<SymmetricOptionsInner>>,
-}
-
-impl SymmetricOptions {
-    fn inner(&self) -> MutexGuard<'_, SymmetricOptionsInner> {
-        self.inner.lock().unwrap()
-    }
-
-    fn locked<T, U>(&self, mut f: T) -> U
-    where
-        T: FnMut(MutexGuard<'_, SymmetricOptionsInner>) -> U,
-    {
-        f(self.inner())
-    }
 }
 
 impl OptionsLike for SymmetricOptions {
@@ -382,7 +369,7 @@ fn test_encryption_generated_nonce() {
     };
     assert_ne!(encrypt(Some(options)).0, encrypt(Some(options)).0);
 
-    let (nonce, ciphertext) = encrypt(Some(options));
+    let (nonce, ciphertext) = encrypt(None);
     ctx.options_set(options, "nonce", &nonce).unwrap();
     let state = ctx
         .symmetric_state_open(alg, Some(key), Some(options))
@@ -391,6 +378,14 @@ fn test_encryption_generated_nonce() {
     ctx.symmetric_state_decrypt(state, &mut decrypted, &ciphertext)
         .unwrap();
     assert_eq!(&decrypted, b"test");
+
+    for alg in ["AES-256-GCM", "CHACHA20-POLY1305"] {
+        let key = ctx.symmetric_key_generate(alg, None).unwrap();
+        assert!(matches!(
+            ctx.symmetric_state_open(alg, Some(key), None),
+            Err(CryptoError::NonceRequired)
+        ));
+    }
 }
 
 #[cfg(test)]

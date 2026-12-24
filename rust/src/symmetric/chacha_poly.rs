@@ -121,20 +121,16 @@ impl ChaChaPolySymmetricState {
             SymmetricAlgorithm::XChaCha20Poly1305 => 24,
             _ => bail!(CryptoError::UnsupportedAlgorithm),
         };
-        let options = options.as_ref().ok_or(CryptoError::NonceRequired)?;
-        let nonce = options.locked(|mut options| {
-            if options.nonce.is_none() && expected_nonce_len >= 16 {
-                options.nonce = Some(vec![0u8; expected_nonce_len]);
-                let mut rng = SecureRandom::new();
-                rng.fill(options.nonce.as_mut().unwrap())?;
-            }
-            let nonce_vec = options.nonce.as_ref().ok_or(CryptoError::NonceRequired)?;
-            ensure!(
-                nonce_vec.len() == expected_nonce_len,
-                CryptoError::InvalidNonce
-            );
-            Ok(nonce_vec.clone())
-        })?;
+        let options = options.unwrap_or_default();
+        let mut inner = options.inner.lock().unwrap();
+        if inner.nonce.is_none() && expected_nonce_len >= 16 {
+            let mut nonce = vec![0u8; expected_nonce_len];
+            SecureRandom::new().fill(&mut nonce)?;
+            inner.nonce = Some(nonce);
+        }
+        let nonce = inner.nonce.clone().ok_or(CryptoError::NonceRequired)?;
+        drop(inner);
+        ensure!(nonce.len() == expected_nonce_len, CryptoError::InvalidNonce);
         let chapoly_impl = match alg {
             SymmetricAlgorithm::ChaCha20Poly1305 => ChaChaPolyVariant::ChaCha(
                 ChaCha20Poly1305::new_from_slice(key.as_raw()?)
@@ -148,7 +144,7 @@ impl ChaChaPolySymmetricState {
         };
         let state = ChaChaPolySymmetricState {
             alg,
-            options: options.clone(),
+            options,
             size_limit: size_limits,
             ctx: chapoly_impl,
             ad: vec![],
